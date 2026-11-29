@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-334
+// @aephia-version 0.7.35-335
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -13026,19 +13026,6 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return events;
 	}
 
-	function getAutomatedCssTravelMode(input) {
-		input = input || {};
-		const cssStarbases = new Set(['MUD-1', 'ONI-1', 'UST-1']);
-		const sourceStarbaseName = String(input.sourceStarbaseName || '').trim().toUpperCase();
-		if(!cssStarbases.has(sourceStarbaseName)) return null;
-		const requiredAsset = input.requiredAsset || {};
-		const resource = String(requiredAsset.res || '');
-		if(!resource) return null;
-		const inventoryAmount = Math.max(0, Number((input.inventory || {})[resource] || 0));
-		const cargoCapacity = Math.max(0, Number(input.cargoCapacity || 0));
-		return inventoryAmount < 10 * cargoCapacity ? 'subwarp' : 'warp';
-	}
-
 	function getAutomatedArrivalManifest(cargo) {
 		return (cargo || []).map(entry => entry.unloadAmount === undefined
 			? entry : {res: entry.res, amt: entry.unloadAmount, cargoTotal: true});
@@ -13290,8 +13277,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					cargo = projectAutomatedIngredientCargo(fleet.fleet, leg, stocked, checkedCargo);
 					balances = adjustAutomatedInventoryForManifest(balances, leg.source, cargo, -1);
 				}
-				const stockChoice = !fleet.fixedMode && !leg.fixedMode && fleet.getStockTravelMode?.(fleet.legIndex, balances);
-				const fixedMode = leg.fixedMode || fleet.fixedMode || stockChoice?.mode;
+				const fixedMode = leg.fixedMode || fleet.fixedMode;
 				const plannedMode = fleet.plannedModes?.[fleet.modes.length];
 				const modes = fixedMode || plannedMode ? [fixedMode || plannedMode] : availableModes;
 				for(const mode of modes) {
@@ -13303,7 +13289,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 						const required = getAutomatedRequiredManifest(leg.manifest);
 						const resources = required.concat(cargo);
 						trace({type: 'departure', fleet: index, leg: fleet.modes.length + 1, routeLeg: fleet.legIndex,
-							mode, atMs, startMs, arrivalMs, warpReadyMs: fleet.warpReadyMs, stockChoice,
+							mode, atMs, startMs, arrivalMs, warpReadyMs: fleet.warpReadyMs,
 							modeConstraints: {fixedMode, fixedReason, availableModes},
 							warpArrivalMs: Math.max(atMs, fleet.warpReadyMs || 0) + leg.warpMs, subwarpArrivalMs: atMs + leg.subwarpMs,
 							required, cargo, inventoryBefore: getAutomatedTravelInventorySnapshot(prepared.inventory[leg.source], resources),
@@ -13312,7 +13298,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					const warpReadyMs = mode === 'warp' ? arrivalMs + (leg.warpRecoveryMs || 0)
 						: (fleet.warpReadyMs > arrivalMs ? fleet.warpReadyMs : 0);
 					const firstSubwarp = fleet.firstSubwarp || (mode === 'subwarp' ? {
-						leg: fleet.modes.length + 1, stock: stockChoice?.stock, reason: fixedReason
+						leg: fleet.modes.length + 1, reason: fixedReason
 					} : null);
 					const flexibleSubwarps = mode === 'subwarp' && !fixedMode
 						? (fleet.flexibleSubwarps || []).concat(fleet.modes.length) : fleet.flexibleSubwarps;
@@ -13352,32 +13338,9 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		};
 	}
 
-	function getAutomatedCssStockSelector(fleet, legs) {
-		// The CSS threshold covers a round trip. Other stops in a longer loop have their own stock.
-		if(legs.length !== 2 || typeof getStarbaseNameFromCoords !== 'function') return undefined;
-		const pickups = legs.map(leg => ({
-			source: leg.source,
-			sourceStarbaseName: getStarbaseNameFromCoords(...leg.source.split(',').map(Number)),
-			requiredAsset: getAutomatedRequiredManifest(leg.manifest)[0],
-			cargoCapacity: fleet.cargoCapacity
-		}));
-		return (index, balances) => {
-			// A return leg uses the stock at the next CSS pickup on its route.
-			for(let offset = 0; offset < pickups.length; offset++) {
-				const pickup = pickups[(index + offset) % pickups.length];
-				const mode = getAutomatedCssTravelMode({...pickup, inventory: balances[pickup.source]});
-				if(mode) return {mode, stock: {location: pickup.source, requirements: [{
-					res: pickup.requiredAsset.res, available: Number(balances[pickup.source]?.[pickup.requiredAsset.res] || 0),
-					required: 10 * pickup.cargoCapacity
-				}]}};
-			}
-			return null;
-		};
-	}
-
 	function explainSharedAutomatedSubwarp(participants, plans, index, inventory, productionEvents, nowMs, horizonLegs) {
 		const decision = plans[index].firstSubwarp;
-		if(!decision || decision.reason || decision.stock) return decision;
+		if(!decision || decision.reason) return decision;
 		// Try Warp on this leg with the other planned departures held constant.
 		const schedules = plans.map(plan => plan.modes.slice());
 		schedules[index][decision.leg - 1] = 'warp';
@@ -13571,16 +13534,13 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return {peers, craftIngredients, inventory, productionEvents: directEvents.concat(estimatedEvents), estimated: estimatedEvents.length > 0};
 	}
 
-	function prepareInventoryForecastFleets(fleets, inventory, productionEvents, craftIngredients) {
+	function prepareInventoryForecastFleets(fleets, craftIngredients) {
 		// Resolve simultaneous pickups consistently regardless of who refreshes the plan.
-		return fleets.slice().sort((a, b) => String(a.fleet.publicKey).localeCompare(String(b.fleet.publicKey))).map(participant => {
-			const hasProduction = participant.legs.some(leg => getAutomatedRequiredManifest(leg.manifest).some(entry =>
-				productionEvents.some(event => event.location === leg.source && event.res === entry.res)));
-			const select = hasProduction ? undefined : getAutomatedCssStockSelector(participant.fleet, participant.legs);
-			return {...participant, getStockTravelMode: select?.(participant.legIndex, inventory) ? select : undefined,
-				legs: getSharedAutomatedRoute(participant.fleet, participant.legs)
-					.map(leg => ({...leg, craftIngredients: craftIngredients.get(leg.destination)}))};
-		});
+		return fleets.slice().sort((a, b) => String(a.fleet.publicKey).localeCompare(String(b.fleet.publicKey))).map(participant => ({
+			...participant,
+			legs: getSharedAutomatedRoute(participant.fleet, participant.legs)
+				.map(leg => ({...leg, craftIngredients: craftIngredients.get(leg.destination)}))
+		}));
 	}
 
 	// Read-only forecast for a caller-supplied set of coordinates or all bases for this profile.
@@ -13597,7 +13557,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		if(!Number.isFinite(endAtMs)) throw new RangeError('Inventory forecast end time is invalid');
 		if(!locations.size) return {nowMs, endAtMs, starbases: {}, productionEvents: [], limitedFleets: []};
 		const {peers, craftIngredients, inventory, productionEvents} = await prepareInventoryForecast([], nowMs, null, locations);
-		const routes = prepareInventoryForecastFleets(peers, inventory, productionEvents, craftIngredients);
+		const routes = prepareInventoryForecastFleets(peers, craftIngredients);
 		const projection = simulateInventoryForecast(routes, inventory, productionEvents, nowMs, 192, 24, endAtMs);
 		const events = productionEvents.filter(event => !event.job).concat(projection.craftOutputs)
 			.filter(event => locations.has(event.location) && event.atMs <= endAtMs).sort((a, b) => a.atMs - b.atMs);
@@ -13628,13 +13588,12 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fixedModeReason = fixedMode ? 'warp fuel reserve exceeds tank capacity' : undefined;
 		const participants = [{fleet, legs, legIndex, atMs: nowMs, modes: [], cargo: currentLoadedManifest, warpReadyMs,
 			fixedMode, fixedModeReason}, ...peers];
-		const routes = prepareInventoryForecastFleets(participants, inventory, productionEvents, craftIngredients).map(route => {
+		const routes = prepareInventoryForecastFleets(participants, craftIngredients).map(route => {
 			const displayLegs = 48 * route.legs.length;
 			// Keep the extra lookahead for estimated replenishment beyond the visible cycles.
 			return {...route, displayLegs, horizonLegs: displayLegs + (estimated ? 48 : 0)};
 		});
 		const index = routes.findIndex(participant => participant.fleet === fleet);
-		const displayLegs = routes[index].displayLegs;
 		if(diagnostic) {
 			diagnostic.forecast = {
 				nowMs, estimated, routeOnly, requestingFleet: index, beamWidth: 96, inventory,
@@ -13655,7 +13614,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					fleet: route.fleet.label, publicKey: String(route.fleet.publicKey || ''), assignment: route.fleet.assignment,
 					cargoCapacity: route.fleet.cargoCapacity, legIndex: route.legIndex, atMs: route.atMs, warpReadyMs: route.warpReadyMs,
 					modes: route.modes, arriving: Boolean(route.arriving), cargo: route.cargo, fixedMode: route.fixedMode,
-					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs, cssStockPolicy: Boolean(route.getStockTravelMode),
+					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs,
 					legs: route.legs.map(({craftIngredients, ...leg}) => ({...leg, craftIngredients: [...(craftIngredients || [])]}))
 				}))
 			};
@@ -13664,24 +13623,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const plan = plans[index];
 		if(diagnostic) diagnostic.forecastStatus = plan.reason;
 		if(!plan.modes.length) return null;
-		const awaitingFinalOutput = !peers.length && !productionEvents.length && !routes[index].getStockTravelMode
-			&& plan.shortfall && plan.completedLegs < Math.min(displayLegs, 48);
-		if(awaitingFinalOutput) {
-			// Forecast the conservative departure policy through the last pickup the current stock can support.
-			const route = {...routes[index], plannedModes: Array(routes[index].horizonLegs).fill('subwarp')};
-			const events = diagnostic ? [] : null;
-			const [limitedPlan] = simulateInventoryForecast([route], inventory, productionEvents, nowMs, 48, 1, Infinity,
-				events ? event => events.push(event) : null).plans;
-			plans[index] = {...limitedPlan, reason: 'awaiting_final_output'};
-			if(diagnostic) {
-				diagnostic.forecastStatus = 'awaiting_final_output';
-				diagnostic.forecast.events = events;
-				diagnostic.forecast.finalSchedules = [{modes: limitedPlan.modes, shortfall: limitedPlan.shortfall,
-					craftOutputs: limitedPlan.craftOutputs, reason: 'awaiting_final_output'}];
-			}
-		}
 		const visiblePlan = i => {
-			const {modes, firstSubwarp, shortfall, reason} = plans[i];
+			const {modes, firstSubwarp, shortfall} = plans[i];
 			const visibleLimit = routes[i].displayLegs;
 			const visibleModes = modes.slice(0, visibleLimit);
 			return {
@@ -13689,11 +13632,10 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				cycleLegs: routes[i].legs.length,
 				summary: compressAutomatedTravelPlan(visibleModes),
 				completedLegs: visibleModes.length,
-				reason: reason === 'awaiting_final_output' ? reason : visibleModes.length === visibleLimit ? 'forecast_complete' : 'inventory_horizon',
+				reason: visibleModes.length === visibleLimit ? 'forecast_complete' : 'inventory_horizon',
 				stockLimited: Boolean(shortfall && visibleModes.length < visibleLimit),
 				firstSubwarp: firstSubwarp?.leg <= visibleLimit
-					? (reason === 'awaiting_final_output' ? {...firstSubwarp, shortfall, reason: 'no replenishment ETA for the projected pickup shortfall'}
-						: explainSharedAutomatedSubwarp(routes, plans, i, inventory, productionEvents, nowMs, 48)) : null,
+					? explainSharedAutomatedSubwarp(routes, plans, i, inventory, productionEvents, nowMs, 48) : null,
 				shortfall
 			};
 		};
@@ -13704,10 +13646,10 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 	}
 
 	function logAutomatedSubwarpDecision(fleet, decision) {
-		const stock = decision.stock || decision.shortfall;
+		const stock = decision.shortfall;
 		const requirements = (stock?.requirements || []).map(entry =>
 			`${cargoItems.find(item => item.token === entry.res)?.name || entry.res} ${entry.available}/${entry.required}`);
-		const reason = decision.reason || (decision.stock ? 'CSS stock threshold' : stock ? 'projected pickup shortfall' : 'forecast schedule preference');
+		const reason = decision.reason || (stock ? 'projected pickup shortfall' : 'forecast schedule preference');
 		const details = [reason];
 		if(stock) {
 			const eta = stock.replenishment?.atMs;
@@ -13800,8 +13742,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 						updateAssistStatus(peer.fleet);
 					}
 					moveType = forcedMoveType || plan.modes[0];
-					decisionSource = forcedMoveType ? 'fuel_capacity' : plan.reason === 'awaiting_final_output' ? plan.reason
-						: plan.routeOnly ? 'route_forecast' : 'shared_forecast';
+					decisionSource = forcedMoveType ? 'fuel_capacity' : plan.routeOnly ? 'route_forecast' : 'shared_forecast';
 					if(diagnostic) {
 						diagnostic.firstSubwarp = plan.firstSubwarp;
 						if(plan.stockLimited) diagnostic.shortfall = plan.shortfall;
@@ -17755,7 +17696,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-334', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-335', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
