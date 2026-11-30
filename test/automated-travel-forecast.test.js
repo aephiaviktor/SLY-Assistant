@@ -31,7 +31,7 @@ function readFunctionSource(name, sourcePath = 'SLY_Assistant.user.js') {
 function loadFunctions(names, globals = {}) {
   const dependencies = [];
   if (names.includes('buildAutomatedTravelForecast') || names.includes('buildStarbaseInventoryForecast')) {
-    dependencies.push('getAutomatedLoadedManifest', 'explainSharedAutomatedSubwarp',
+    dependencies.push('getAutomatedLoadedManifest', 'getAutomatedCssStockLimit', 'explainSharedAutomatedSubwarp',
       'compressAutomatedTravelPlan', 'getAutomatedCraftIngredientsByLocation',
       'prepareInventoryForecast', 'prepareInventoryForecastFleets');
     if (!globals.planSharedAutomatedTravel) dependencies.push(...sharedPlannerFunctions);
@@ -275,8 +275,8 @@ test('shared CSS forecast spends stock once across both fleets and gives each up
   const other = await buildAutomatedTravelForecast(fleetB, legs, 1);
   const pickups = modes => Math.floor(modes.length / 2);
   assert.equal(pickups(limited.modes) + pickups(limited.sharedPlans[0].modes), 8);
-  assert.ok(limited.modes.every(mode => mode === 'warp'));
-  assert.ok(limited.sharedPlans[0].modes.every(mode => mode === 'warp'));
+  assert.ok(limited.modes.every(mode => mode === 'subwarp'));
+  assert.ok(limited.sharedPlans[0].modes.every(mode => mode === 'subwarp'));
   assert.equal(limited.stockLimited, true);
   assert.equal(limited.sharedPlans[0].stockLimited, true);
   assert.deepEqual(Array.from(limited.modes), Array.from(other.sharedPlans[0].modes));
@@ -607,11 +607,12 @@ test('selecting a starbase also includes upstream optional fixed-mode cargo rout
   assert.ok(peers.every(peer => peer.legs[0].trackAllCargo && peer.legs[0].configuredMode === 'subwarp'));
 });
 
-test('CSS Warp continues for the trips supported by stock from either direction', async () => {
+test('CSS stock protection slows both directions and releases Warp when a delivery restores the buffer', async () => {
   const capacity = 201_428;
   const legs = makeTwoLegRoute({ amount: capacity });
   let stock = 16_754_612;
   let inbound = [];
+  let craft = [];
   const { buildAutomatedTravelForecast } = loadFunctions([
     'buildAutomatedTravelForecast',
     'cloneAutomatedInventory', 'applyAutomatedProductionEvents', 'getAutomatedRequiredManifest',
@@ -623,7 +624,7 @@ test('CSS Warp continues for the trips supported by stock from either direction'
     Date: { now: () => 0 },
     collectSharedAutomatedFleets: async () => inbound,
     readAutomatedRouteInventory: async () => ({ '0,-39': { ore: stock }, '0,-24': {} }),
-    collectAutomatedCraftingProductionEvents: async () => [],
+    collectAutomatedCraftingProductionEvents: async () => craft,
     collectAutomatedMiningProductionEvents: async () => [],
     collectAutomatedEstimatedCraftingProductionEvents: async () => [],
     globalSettings: {},
@@ -644,15 +645,21 @@ test('CSS Warp continues for the trips supported by stock from either direction'
   stock = 9 * capacity + 1;
   for (const [legIndex, cargo, expectedLegs] of [[0, loadedCargo, 20], [1, [], 19]]) {
     const limited = await buildAutomatedTravelForecast(fleet, legs, legIndex, cargo);
-    assert.equal(limited.summary, expectedLegs + 'w');
+    assert.equal(limited.summary, expectedLegs + 'sw');
     assert.equal(limited.stockLimited, true);
     assert.equal(limited.reason, 'inventory_horizon');
     assert.equal(limited.shortfall.requirements[0].available, 1);
     assert.equal(limited.shortfall.replenishment, null);
+    assert.equal(limited.firstSubwarp.reason, 'CSS stock threshold');
+    assert.equal(limited.firstSubwarp.stock.requirements[0].required, 10 * capacity);
   }
 
+  stock = 10 * capacity;
+  const atThreshold = await buildAutomatedTravelForecast(fleet, legs, 0, loadedCargo);
+  assert.equal(atThreshold.summary, '2w20sw');
+
   stock = 0;
-  const delivery = [{ res: 'ore', amt: 2 * capacity, cargoTotal: true }];
+  const delivery = [{ res: 'ore', amt: 12 * capacity, cargoTotal: true }];
   inbound = [makeSharedFleet([
     { source: '1,0', destination: '0,-39', manifest: delivery, warpMs: 10, subwarpMs: 30 },
     { source: '0,-39', destination: '1,0', manifest: [], blocked: true },
@@ -662,9 +669,14 @@ test('CSS Warp continues for the trips supported by stock from either direction'
     cargo: delivery,
   })];
   const bridged = await buildAutomatedTravelForecast(fleet, legs, 0, loadedCargo);
-  assert.equal(bridged.summary, '1w1sw4w');
+  assert.equal(bridged.summary, '2sw4w20sw');
   assert.equal(bridged.stockLimited, true);
-  assert.equal(bridged.firstSubwarp.shortfall.replenishment.source, 'fleet delivery');
+
+  inbound = [];
+  craft = [{ id: 'craft', res: 'ore', atMs: 35, location: '0,-39', amount: 2 * capacity, source: 'craft' }];
+  const withCraft = await buildAutomatedTravelForecast(fleet, legs, 0, loadedCargo);
+  assert.equal(withCraft.summary, '1w1sw4w');
+  assert.equal(withCraft.firstSubwarp.shortfall.replenishment.source, 'craft');
 });
 
 test('Automated planner warps while stock covers future pickups, then subwarps to bridge production', () => {

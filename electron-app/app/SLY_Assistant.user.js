@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-335
+// @aephia-version 0.7.35-336
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -13277,20 +13277,25 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					cargo = projectAutomatedIngredientCargo(fleet.fleet, leg, stocked, checkedCargo);
 					balances = adjustAutomatedInventoryForManifest(balances, leg.source, cargo, -1);
 				}
-				const fixedMode = leg.fixedMode || fleet.fixedMode;
+				const cssLimit = fleet.cssStockLimit;
+				const cssStock = cssLimit && Number(balances[cssLimit.location]?.[cssLimit.res] || 0);
+				const protectCssStock = !leg.fixedMode && !fleet.fixedMode && cssLimit && cssStock < cssLimit.required;
+				const stock = protectCssStock ? {location: cssLimit.location,
+					requirements: [{res: cssLimit.res, required: cssLimit.required, available: cssStock}]} : undefined;
+				const fixedMode = leg.fixedMode || fleet.fixedMode || (stock ? 'subwarp' : undefined);
+				const fixedReason = stock ? 'CSS stock threshold' : leg.fixedMode ? leg.subwarpReason : fleet.fixedModeReason;
 				const plannedMode = fleet.plannedModes?.[fleet.modes.length];
 				const modes = fixedMode || plannedMode ? [fixedMode || plannedMode] : availableModes;
 				for(const mode of modes) {
 					const startMs = mode === 'warp' ? Math.max(atMs, fleet.warpReadyMs || 0) : atMs;
 					const durationMs = Math.max(1, Number(mode === 'warp' ? leg.warpMs : leg.subwarpMs) || 1);
 					const arrivalMs = startMs + durationMs;
-					const fixedReason = leg.fixedMode ? leg.subwarpReason : fleet.fixedModeReason;
 					if(trace) {
 						const required = getAutomatedRequiredManifest(leg.manifest);
 						const resources = required.concat(cargo);
 						trace({type: 'departure', fleet: index, leg: fleet.modes.length + 1, routeLeg: fleet.legIndex,
 							mode, atMs, startMs, arrivalMs, warpReadyMs: fleet.warpReadyMs,
-							modeConstraints: {fixedMode, fixedReason, availableModes},
+							modeConstraints: {fixedMode, fixedReason, availableModes}, stock,
 							warpArrivalMs: Math.max(atMs, fleet.warpReadyMs || 0) + leg.warpMs, subwarpArrivalMs: atMs + leg.subwarpMs,
 							required, cargo, inventoryBefore: getAutomatedTravelInventorySnapshot(prepared.inventory[leg.source], resources),
 							inventoryAfter: getAutomatedTravelInventorySnapshot(balances[leg.source], resources)});
@@ -13298,7 +13303,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					const warpReadyMs = mode === 'warp' ? arrivalMs + (leg.warpRecoveryMs || 0)
 						: (fleet.warpReadyMs > arrivalMs ? fleet.warpReadyMs : 0);
 					const firstSubwarp = fleet.firstSubwarp || (mode === 'subwarp' ? {
-						leg: fleet.modes.length + 1, reason: fixedReason
+						leg: fleet.modes.length + 1, reason: fixedReason, stock
 					} : null);
 					const flexibleSubwarps = mode === 'subwarp' && !fixedMode
 						? (fleet.flexibleSubwarps || []).concat(fleet.modes.length) : fleet.flexibleSubwarps;
@@ -13534,10 +13539,26 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return {peers, craftIngredients, inventory, productionEvents: directEvents.concat(estimatedEvents), estimated: estimatedEvents.length > 0};
 	}
 
-	function prepareInventoryForecastFleets(fleets, craftIngredients) {
+	function getAutomatedCssStockLimit(legs, cargoCapacity, productionEvents) {
+		if(legs.length !== 2 || !(cargoCapacity > 0) || typeof getStarbaseNameFromCoords !== 'function') return undefined;
+		const cssNames = ['MUD-1', 'ONI-1', 'UST-1'];
+		for(const leg of legs) {
+			const [required] = getAutomatedRequiredManifest(leg.manifest);
+			if(!required) continue;
+			const name = getStarbaseNameFromCoords(...leg.source.split(',').map(Number));
+			if(!cssNames.includes(String(name || '').trim().toUpperCase())) continue;
+			const location = leg.source;
+			const res = required.res;
+			if(productionEvents.some(event => event.location === location && event.res === res && Number.isFinite(event.atMs))) return undefined;
+			return {location, res, required: 10 * cargoCapacity};
+		}
+	}
+
+	function prepareInventoryForecastFleets(fleets, craftIngredients, productionEvents) {
 		// Resolve simultaneous pickups consistently regardless of who refreshes the plan.
 		return fleets.slice().sort((a, b) => String(a.fleet.publicKey).localeCompare(String(b.fleet.publicKey))).map(participant => ({
 			...participant,
+			cssStockLimit: getAutomatedCssStockLimit(participant.legs, participant.fleet.cargoCapacity, productionEvents),
 			legs: getSharedAutomatedRoute(participant.fleet, participant.legs)
 				.map(leg => ({...leg, craftIngredients: craftIngredients.get(leg.destination)}))
 		}));
@@ -13557,7 +13578,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		if(!Number.isFinite(endAtMs)) throw new RangeError('Inventory forecast end time is invalid');
 		if(!locations.size) return {nowMs, endAtMs, starbases: {}, productionEvents: [], limitedFleets: []};
 		const {peers, craftIngredients, inventory, productionEvents} = await prepareInventoryForecast([], nowMs, null, locations);
-		const routes = prepareInventoryForecastFleets(peers, craftIngredients);
+		const routes = prepareInventoryForecastFleets(peers, craftIngredients, productionEvents);
 		const projection = simulateInventoryForecast(routes, inventory, productionEvents, nowMs, 192, 24, endAtMs);
 		const events = productionEvents.filter(event => !event.job).concat(projection.craftOutputs)
 			.filter(event => locations.has(event.location) && event.atMs <= endAtMs).sort((a, b) => a.atMs - b.atMs);
@@ -13588,7 +13609,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fixedModeReason = fixedMode ? 'warp fuel reserve exceeds tank capacity' : undefined;
 		const participants = [{fleet, legs, legIndex, atMs: nowMs, modes: [], cargo: currentLoadedManifest, warpReadyMs,
 			fixedMode, fixedModeReason}, ...peers];
-		const routes = prepareInventoryForecastFleets(participants, craftIngredients).map(route => {
+		const routes = prepareInventoryForecastFleets(participants, craftIngredients, productionEvents).map(route => {
 			const displayLegs = 48 * route.legs.length;
 			// Keep the extra lookahead for estimated replenishment beyond the visible cycles.
 			return {...route, displayLegs, horizonLegs: displayLegs + (estimated ? 48 : 0)};
@@ -13614,7 +13635,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					fleet: route.fleet.label, publicKey: String(route.fleet.publicKey || ''), assignment: route.fleet.assignment,
 					cargoCapacity: route.fleet.cargoCapacity, legIndex: route.legIndex, atMs: route.atMs, warpReadyMs: route.warpReadyMs,
 					modes: route.modes, arriving: Boolean(route.arriving), cargo: route.cargo, fixedMode: route.fixedMode,
-					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs,
+					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs, cssStockLimit: route.cssStockLimit,
 					legs: route.legs.map(({craftIngredients, ...leg}) => ({...leg, craftIngredients: [...(craftIngredients || [])]}))
 				}))
 			};
@@ -13646,7 +13667,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 	}
 
 	function logAutomatedSubwarpDecision(fleet, decision) {
-		const stock = decision.shortfall;
+		const stock = decision.stock || decision.shortfall;
 		const requirements = (stock?.requirements || []).map(entry =>
 			`${cargoItems.find(item => item.token === entry.res)?.name || entry.res} ${entry.available}/${entry.required}`);
 		const reason = decision.reason || (stock ? 'projected pickup shortfall' : 'forecast schedule preference');
@@ -17696,7 +17717,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-335', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-336', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
