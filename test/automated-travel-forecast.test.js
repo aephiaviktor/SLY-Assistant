@@ -31,7 +31,7 @@ function readFunctionSource(name, sourcePath = 'SLY_Assistant.user.js') {
 function loadFunctions(names, globals = {}) {
   const dependencies = [];
   if (names.includes('buildAutomatedTravelForecast') || names.includes('buildStarbaseInventoryForecast')) {
-    dependencies.push('getAutomatedLoadedManifest', 'getAutomatedCssStockLimit', 'explainSharedAutomatedSubwarp',
+    dependencies.push('getAutomatedLoadedManifest', 'getAutomatedCssPickupStockLimit', 'explainSharedAutomatedSubwarp',
       'compressAutomatedTravelPlan', 'getAutomatedCraftIngredientsByLocation',
       'prepareInventoryForecast', 'prepareInventoryForecastFleets');
     if (!globals.planSharedAutomatedTravel) dependencies.push(...sharedPlannerFunctions);
@@ -677,6 +677,44 @@ test('CSS stock protection slows both directions and releases Warp when a delive
   const withCraft = await buildAutomatedTravelForecast(fleet, legs, 0, loadedCargo);
   assert.equal(withCraft.summary, '1w1sw4w');
   assert.equal(withCraft.firstSubwarp.shortfall.replenishment.source, 'craft');
+});
+
+test('CSS stock protection covers repeated Supply Chain pickups and their return legs', async () => {
+  const capacity = 201_428;
+  const css = '0,-39';
+  const phantom = '0,-24';
+  const otherBase = '-2,-44';
+  const framework = { res: 'framework', amt: 210_000, requiredAmount: capacity, cargoTotal: true };
+  const leg = (source, destination, manifest = []) => ({ source, destination, manifest, warpMs: 10, subwarpMs: 30 });
+  const legs = [
+    leg(css, phantom, [framework]), leg(phantom, css),
+    leg(css, phantom, [framework]), leg(phantom, css),
+    leg(css, phantom, [framework]), leg(phantom, css),
+    leg(css, otherBase), leg(otherBase, css),
+  ];
+  const { buildAutomatedTravelForecast } = loadFunctions([
+    'buildAutomatedTravelForecast', 'planTransportCargoUnload',
+  ], {
+    getAutomatedRouteLeg: (_fleet, routeLeg) => routeLeg,
+    getStarbaseNameFromCoords: (x, y) => x === 0 && y === -39 ? 'MUD-1' : '',
+    Date: { now: () => 0 },
+    readAutomatedRouteInventory: async () => ({ [css]: { framework: 300_000 } }),
+    collectAutomatedCraftingProductionEvents: async () => [],
+    collectAutomatedMiningProductionEvents: async () => [],
+    collectAutomatedEstimatedCraftingProductionEvents: async () => [],
+    globalSettings: {},
+    sageGameAcct: { account: { mints: { ammo: 'ammo' } } },
+  });
+  const fleet = { publicKey: 'supply-chain', label: 'CF-CSS|Phantom', assignment: 'Supply Chain', cargoCapacity: capacity };
+  const plan = await buildAutomatedTravelForecast(fleet, legs, 5);
+  assert.equal(plan.summary, '1sw2w2sw');
+  assert.equal(plan.stockLimited, true);
+  assert.equal(plan.shortfall.requirements[0].available, 300_000 - capacity);
+  assert.equal(plan.firstSubwarp.reason, 'CSS stock threshold');
+  assert.equal(plan.firstSubwarp.stock.requirements[0].available, 300_000);
+  assert.equal(plan.firstSubwarp.stock.requirements[0].required, 10 * capacity);
+  const loaded = await buildAutomatedTravelForecast(fleet, legs, 0, [{ mint: 'framework', amount: capacity }]);
+  assert.equal(loaded.summary, '4sw');
 });
 
 test('Automated planner warps while stock covers future pickups, then subwarps to bridge production', () => {

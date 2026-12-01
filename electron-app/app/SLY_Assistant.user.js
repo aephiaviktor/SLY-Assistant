@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-336
+// @aephia-version 0.7.35-337
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -13277,7 +13277,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					cargo = projectAutomatedIngredientCargo(fleet.fleet, leg, stocked, checkedCargo);
 					balances = adjustAutomatedInventoryForManifest(balances, leg.source, cargo, -1);
 				}
-				const cssLimit = fleet.cssStockLimit;
+				const cssLimit = leg.cssStockLimit;
 				const cssStock = cssLimit && Number(balances[cssLimit.location]?.[cssLimit.res] || 0);
 				const protectCssStock = !leg.fixedMode && !fleet.fixedMode && cssLimit && cssStock < cssLimit.required;
 				const stock = protectCssStock ? {location: cssLimit.location,
@@ -13539,29 +13539,33 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return {peers, craftIngredients, inventory, productionEvents: directEvents.concat(estimatedEvents), estimated: estimatedEvents.length > 0};
 	}
 
-	function getAutomatedCssStockLimit(legs, cargoCapacity, productionEvents) {
-		if(legs.length !== 2 || !(cargoCapacity > 0) || typeof getStarbaseNameFromCoords !== 'function') return undefined;
+	function getAutomatedCssPickupStockLimit(leg, cargoCapacity, productionEvents) {
+		if(!(cargoCapacity > 0) || typeof getStarbaseNameFromCoords !== 'function') return undefined;
+		const [required] = getAutomatedRequiredManifest(leg.manifest);
+		if(!required) return undefined;
 		const cssNames = ['MUD-1', 'ONI-1', 'UST-1'];
-		for(const leg of legs) {
-			const [required] = getAutomatedRequiredManifest(leg.manifest);
-			if(!required) continue;
-			const name = getStarbaseNameFromCoords(...leg.source.split(',').map(Number));
-			if(!cssNames.includes(String(name || '').trim().toUpperCase())) continue;
-			const location = leg.source;
-			const res = required.res;
-			if(productionEvents.some(event => event.location === location && event.res === res && Number.isFinite(event.atMs))) return undefined;
-			return {location, res, required: 10 * cargoCapacity};
-		}
+		const location = leg.source;
+		const name = getStarbaseNameFromCoords(...location.split(',').map(Number));
+		if(!cssNames.includes(String(name || '').trim().toUpperCase())) return undefined;
+		const res = required.res;
+		if(productionEvents.some(event => event.location === location && event.res === res && Number.isFinite(event.atMs))) return undefined;
+		return {location, res, required: 10 * cargoCapacity};
 	}
 
 	function prepareInventoryForecastFleets(fleets, craftIngredients, productionEvents) {
 		// Resolve simultaneous pickups consistently regardless of who refreshes the plan.
-		return fleets.slice().sort((a, b) => String(a.fleet.publicKey).localeCompare(String(b.fleet.publicKey))).map(participant => ({
-			...participant,
-			cssStockLimit: getAutomatedCssStockLimit(participant.legs, participant.fleet.cargoCapacity, productionEvents),
-			legs: getSharedAutomatedRoute(participant.fleet, participant.legs)
-				.map(leg => ({...leg, craftIngredients: craftIngredients.get(leg.destination)}))
-		}));
+		return fleets.slice().sort((a, b) => String(a.fleet.publicKey).localeCompare(String(b.fleet.publicKey))).map(participant => {
+			const legs = getSharedAutomatedRoute(participant.fleet, participant.legs);
+			const pickupLimits = legs.map(leg => getAutomatedCssPickupStockLimit(leg, participant.fleet.cargoCapacity, productionEvents));
+			return {...participant, legs: legs.map((leg, index) => {
+				// The same buffer applies to the direct return from a CSS pickup, including across the loop boundary.
+				const previousIndex = (index + legs.length - 1) % legs.length;
+				const previous = legs[previousIndex];
+				const returningToCss = previous.source === leg.destination && previous.destination === leg.source;
+				return {...leg, cssStockLimit: pickupLimits[index] || (returningToCss ? pickupLimits[previousIndex] : undefined),
+					craftIngredients: craftIngredients.get(leg.destination)};
+			})};
+		});
 	}
 
 	// Read-only forecast for a caller-supplied set of coordinates or all bases for this profile.
@@ -13635,7 +13639,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					fleet: route.fleet.label, publicKey: String(route.fleet.publicKey || ''), assignment: route.fleet.assignment,
 					cargoCapacity: route.fleet.cargoCapacity, legIndex: route.legIndex, atMs: route.atMs, warpReadyMs: route.warpReadyMs,
 					modes: route.modes, arriving: Boolean(route.arriving), cargo: route.cargo, fixedMode: route.fixedMode,
-					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs, cssStockLimit: route.cssStockLimit,
+					displayLegs: route.displayLegs, horizonLegs: route.horizonLegs,
 					legs: route.legs.map(({craftIngredients, ...leg}) => ({...leg, craftIngredients: [...(craftIngredients || [])]}))
 				}))
 			};
@@ -17717,7 +17721,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-336', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-337', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
