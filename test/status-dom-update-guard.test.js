@@ -75,6 +75,41 @@ test('the forecast disclosure keeps its open state on refresh and swallows click
   assert.equal(children.length, 0);
 });
 
+test('empty Food upkeep marks active crafts at the job starbase and a refill clears the warning', async () => {
+  const source = fs.readFileSync(path.join(ROOT, USERSCRIPTS[0]), 'utf8');
+  const craftingStarbasesWithoutFood = new Set();
+  const { getStarbaseTime, updateCraftingFoodStatus, getAssistStatusRowModel } = vm.runInNewContext(
+    `async ${extractFunction(source, 'getStarbaseTime')}
+    ${extractFunction(source, 'updateCraftingFoodStatus')}
+    ${extractFunction(source, 'getAssistStatusRowModel')}
+    ({ getStarbaseTime, updateCraftingFoodStatus, getAssistStatusRowModel });`,
+    {
+      Date: { now: () => 110_000 },
+      sageGameAcct: { account: { gameState: 'game-state' } },
+      sageProgram: { account: { gameState: { fetch: async () => ({ fleet: { upkeep: { level5: { foodDepletionRate: 100 } } } }) } } },
+      craftingStarbasesWithoutFood,
+      getTransportCoordKey: coords => coords.replace(/\s+/g, ''),
+    },
+  );
+  const starbase = food => ({ account: { level: 5, upkeepFoodGlobalLastUpdate: { toNumber: () => 100 },
+    upkeepFoodLastUpdate: { toNumber: () => 100 }, upkeepFoodBalance: { toNumber: () => food } } });
+  const targets = [{ x: 1, y: 2, name: 'MUD-4' }, { x: 1, y: 3, name: 'MUD-5' }];
+  const craft = { label: 'craft1', craftingId: 1, craftingCoords: '1, 2', coordinates: '1,3', state: '&#9874; Polymer [06:50]' };
+  const row = job => getAssistStatusRowModel(job, targets, craftingStarbasesWithoutFood);
+
+  updateCraftingFoodStatus(craft.craftingCoords, await getStarbaseTime(starbase(10), 'Craft'));
+  assert.equal(row(craft).cells[1], 'MUD-4 (slow)');
+  assert.equal(row(craft).craftingSlow, true);
+  assert.equal(row({ ...craft, craftingCoords: '1,3' }).cells[1], 'MUD-5');
+  assert.equal(row({ ...craft, state: 'Upgrading [06:50]' }).cells[1], 'MUD-4');
+  assert.equal(row({ ...craft, state: 'Paused [2m remaining]' }).cells[1], 'MUD-4');
+  assert.equal(row({ ...craft, state: 'Idle', craftingId: 0, coordinates: '1,2' }).cells[1], 'MUD-4');
+
+  updateCraftingFoodStatus(craft.craftingCoords, await getStarbaseTime(starbase(11), 'Craft'));
+  assert.equal(row(craft).cells[1], 'MUD-4');
+  assert.equal(row(craft).craftingSlow, undefined);
+});
+
 function makeFakeElement(initialHtml) {
   const state = { html: String(initialHtml) };
   const calls = { setter: 0, getter: 0 };

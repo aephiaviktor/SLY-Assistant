@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-337
+// @aephia-version 0.7.35-338
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -111,6 +111,7 @@
 	const CRAFT_WATCHDOG_RELOAD_COOLDOWN_MS = 15 * 60 * 1000;
 	const CRAFT_WATCHDOG_LAST_RELOAD_KEY = 'craftWatchdogLastReloadAt';
 	const craftPollRuntime = new Map();
+	const craftingStarbasesWithoutFood = new Set();
 	const craftPollGeneration = new Map();
 	const transportLoadDiagnostics = new Map();
 	const transportLoadRetryTimers = new Map();
@@ -15398,7 +15399,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 	}
 
 
-	function getAssistStatusRowModel(fleet, targets = []) {
+	function getAssistStatusRowModel(fleet, targets = [], starbasesWithoutFood) {
 		if(fleet && fleet.publicKey) {
 			const forecast = typeof getAutomatedTravelPlanDisplay === 'function' ? getAutomatedTravelPlanDisplay(fleet) : {suffix: ''};
 			const row = { section: 'fleet', cells: [String(fleet.label || ''), String(fleet.state || '')] };
@@ -15407,17 +15408,21 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			return row;
 		}
 
-		const coords = fleet && fleet.craftingId && fleet.craftingCoords ? fleet.craftingCoords : fleet && fleet.coordinates;
+		const coords = String((fleet?.craftingId && fleet.craftingCoords) || fleet?.coordinates || '').replace(/\s+/g, '');
 		const target = (targets || []).find(item => (item.x + ',' + item.y) == coords);
-		return {
+		const state = String(fleet?.state || '');
+		const craftingSlow = target && fleet?.craftingId && state.startsWith('&#9874; ') && starbasesWithoutFood?.has(coords);
+		const row = {
 			section: 'craft',
 			cells: [
 				String(fleet && fleet.label || ''),
-				String(target && target.name || ''),
+				String(target?.name || '') + (craftingSlow ? ' (slow)' : ''),
 				String(fleet && fleet.crew || ''),
-				String(fleet && fleet.state || '')
+				state
 			]
 		};
+		if(craftingSlow) row.craftingSlow = true;
+		return row;
 	}
 
 	function updateAssistTravelForecast(cell, forecast) {
@@ -15456,11 +15461,10 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 
 	function updateAssistStatus(fleet) {
         let rowPK = fleet.publicKey ? fleet.publicKey.toString() : fleet.label;
-		const rowModel = getAssistStatusRowModel(fleet, validTargets);
-		let targetRow = document.querySelectorAll('#assistStatus .assist-fleet-row[pk="' + rowPK + '"]');
+		const rowModel = getAssistStatusRowModel(fleet, validTargets, craftingStarbasesWithoutFood);
+		let statusRow = document.querySelector('#assistStatus .assist-fleet-row[pk="' + rowPK + '"]');
 
-		if (targetRow.length > 0) {
-			const statusRow = targetRow[0];
+		if (statusRow) {
 			rowModel.cells.forEach((value, index) => {
 				if(statusRow.children[index] && statusRow.children[index].firstChild) setInnerHtmlIfChanged(statusRow.children[index].firstChild, value);
 			});
@@ -15511,9 +15515,12 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			let targetElem = document.querySelector('#assistStatus .assist-modal-body table.main td.assist-fleet-column-'+fleetStatusCurColumn+' table');
 			appendAssistStatusSectionHeader(targetElem, rowModel.section, fleetStatusCurColumn <= 1);
 			targetElem.appendChild(fleetRow);
+			statusRow = fleetRow;
 		}
-
-
+		if(rowModel.section === 'craft') {
+			statusRow.classList.toggle('assist-craft-food-depleted', Boolean(rowModel.craftingSlow));
+			statusRow.children[1].title = rowModel.craftingSlow ? 'Starbase Food upkeep is empty. Crafting speed is reduced.' : '';
+		}
 
 		// BEGIN OPENCLAW SLYA STATUS EXPORT
 		// Export the same live status input used by the Electron status panel.
@@ -15567,8 +15574,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			}
 		} catch(e) {}
 		// END OPENCLAW SLYA STATUS EXPORT
-		if(targetRow && targetRow.length > 0 && targetRow[0].children && targetRow[0].children.length > 0) {
-			const labelElement = targetRow[0].children[0].firstChild;
+		if(rowModel.section === 'fleet') {
+			const labelElement = statusRow.children[0].firstChild;
 			const nextColor = fleet.fontColor ? fleet.fontColor : 'white';
 			if(labelElement.style.color !== nextColor) labelElement.style.color = nextColor;
 		}
@@ -17721,7 +17728,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-337', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-338', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
@@ -21241,8 +21248,15 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
         const emptyAdjustment = minUpkeepTimeRemaining == upkeepTimeRemaining ? (timeSinceGlobalUpdate - minUpkeepTimeRemaining) * EMPTY_CRAFTING_SPEED_PER_TIER[starbase.account.level] : 0;
         let starbaseTime = activity === 'Craft' ? lastLocalUpdate + localUpkeepTimeRemaining + emptyAdjustment : lastLocalUpdate + localUpkeepTimeRemaining;
         //let starbaseTime = activity === 'Craft' ? lastLocalUpdate + timeSinceGlobalUpdate * EMPTY_CRAFTING_SPEED_PER_TIER[starbase.account.level] : lastLocalUpdate + localUpkeepTimeRemaining;
-        return {starbaseTime: starbaseTime, resRemaining: resRemainingLocalTimeDiffMin};
+        const upkeepDepleted = resAmount <= timeSinceGlobalUpdate * resDepletionRate;
+        return {starbaseTime: starbaseTime, resRemaining: resRemainingLocalTimeDiffMin, upkeepDepleted};
     }
+
+	function updateCraftingFoodStatus(coords, craftTime) {
+		const key = getTransportCoordKey(coords);
+		if(craftTime.upkeepDepleted) craftingStarbasesWithoutFood.add(key);
+		else craftingStarbasesWithoutFood.delete(key);
+	}
 
 	async function isCraftingProcessAssignedToAnotherSlot(craftingId, currentLabel) {
 		const reservedLabel = recoveredCraftingProcessSlots.get(String(craftingId));
@@ -21365,6 +21379,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		userCraft.craftingCoords = userCraft.coordinates;
 		userCraft.errorCount = 0;
 		recoveredCraftingProcessSlots.set(String(recoveredProcess.craftingId), userCraft.label);
+		if(recoveredProcess.activityType === 'crafting') updateCraftingFoodStatus(userCraft.craftingCoords, craftTime);
 		updateFleetState(userCraft, recoveredProcess.state);
 		await updateCraft(userCraft);
 		cLog(1, `${FleetTimeStamp(userCraft.label)} Recovered ${recoveredProcess.activityType} process ${recoveredProcess.craftingId} for ${recoveredProcess.recipeName}`);
@@ -21621,6 +21636,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 	                            //let adjustedEndTime = (calcEndTime) / EMPTY_CRAFTING_SPEED_PER_TIER[starbase.account.level];
 	                            //let craftTimeStr = 'Crafting [' + TimeToStr(new Date(Date.now() + adjustedEndTime * 1000)) + ']';
 	                            let craftTimeStr = "&#9874; " + craftRecipe.name + (userCraft.item!=craftRecipe.name?' ('+userCraft.item+')':'') + ' [' + TimeToStr(new Date(Date.now() + adjustedEndTime * 1000)) + ']';
+	                            updateCraftingFoodStatus(userCraft.craftingCoords, craftTime);
 	                            updateFleetState(userCraft, craftTimeStr);
 	                            await updateCraft(userCraft);
 	                            //update less frequently if we have a long-running crafting task (3 minutes if remaining time >12 minutes, 2 minutes if remaining time >8 minutes), update faster if <60 seconds left
@@ -21817,9 +21833,10 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
                             //let craftTimeStr = TimeToStr(new Date(Date.now() + ((craftDuration * 1000) / EMPTY_CRAFTING_SPEED_PER_TIER[starbase.account.level])));
                             let activityTimeStr = activityType == 'Crafting' ? craftTimeStr : upgradeTimeStr;
                             //updateFleetState(userCraft, activityType + ' [' + activityTimeStr + ']');
-                            updateFleetState(userCraft, activityInfo + ' [' + activityTimeStr + ']');
                             userCraft.craftingId = result.craftingId;
                             userCraft.craftingCoords = userCraft.coordinates;
+                            if(activityType === 'Crafting') updateCraftingFoodStatus(userCraft.craftingCoords, craftTime);
+                            updateFleetState(userCraft, activityInfo + ' [' + activityTimeStr + ']');
                             userCraft.feeAtlas = result.feeAtlas;
                             userCraft.txCostSolStart = Number(result.txCostSolStart || 0);
                             userCraft.txFeeLamportsStart = Math.max(0, Math.round(Number(result.txFeeLamportsStart || 0)));
@@ -22673,6 +22690,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			assistCSSString += ` #settingsModal #tab_general:checked ~ nav label[for="tab_general"], #settingsModal #tab_fees:checked ~ nav label[for="tab_fees"], #settingsModal #tab_crafting:checked ~ nav label[for="tab_crafting"], #settingsModal #tab_scanning:checked ~ nav label[for="tab_scanning"], #settingsModal #tab_fleets:checked ~ nav label[for="tab_fleets"], #settingsModal #tab_advanced:checked ~ nav label[for="tab_advanced"] { background: #fc0; color: #111; position: relative; border-bottom: none; }`;
 			assistCSSString += ` .tooltip { position: relative; display: inline-block; border-bottom: 1px dotted white; line-height: 105%; margin:0 2px 0 2px; } .tooltip .tooltiptext { visibility: hidden; font-weight:normal; border:1px solid #45382d; width: max-content; max-width:250px; box-shadow: 5px 5px 5px rgba(0,0,0,0.4); line-height:130%; background-color: #1f1914; color: #eee; text-align: left; border-radius: 6px; padding: 8px; position: absolute; z-index: 1; } .tooltip:hover .tooltiptext { visibility: visible; } `;
 			assistCSSString += ` #assistStatus .assist-travel-forecast { display:inline; } #assistStatus .assist-travel-forecast > summary { display:inline; cursor:pointer; text-decoration:underline dotted; } #assistStatus .assist-travel-forecast > div { overflow-wrap:anywhere; cursor:text; user-select:text; }`;
+			assistCSSString += ' #assistStatus .assist-craft-food-depleted > td > span { color: #ff6969; }';
 			assistCSS.innerHTML = assistCSSString;
 
 			let assistModal = document.createElement('div');
