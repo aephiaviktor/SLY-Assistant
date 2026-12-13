@@ -32,36 +32,26 @@ function loadFunctions(names) {
   return context.out;
 }
 
-test('Warp Smart is preference 5 and resolves only a completed required-load wait to one Subwarp leg', () => {
-  const { transportSubwarpPrefToMoveType, transportMoveTypeToSubwarpPref, resolveWarpSmartTravelMode } = loadFunctions([
+test('Warp Continuous has a new preference and retired Warp Smart defaults to standard Warp', () => {
+  const { transportSubwarpPrefToMoveType, transportMoveTypeToSubwarpPref, resolveFixedTransportMoveType } = loadFunctions([
     'transportSubwarpPrefToMoveType',
     'transportMoveTypeToSubwarpPref',
-    'resolveWarpSmartTravelMode',
+    'resolveFixedTransportMoveType',
   ]);
-  assert.equal(transportSubwarpPrefToMoveType(5), 'warp-smart');
-  assert.equal(transportMoveTypeToSubwarpPref('warp-smart'), 5);
-  assert.equal(resolveWarpSmartTravelMode('warp-smart', false), 'warp');
-  assert.equal(resolveWarpSmartTravelMode('warp-smart', true), 'subwarp');
-  assert.equal(resolveWarpSmartTravelMode('warp', true), 'warp');
-  assert.equal(resolveWarpSmartTravelMode('subwarp', true), 'subwarp');
+  assert.equal(transportSubwarpPrefToMoveType(6), 'warp-continuous');
+  assert.equal(transportMoveTypeToSubwarpPref('warp-continuous'), 6);
+  assert.equal(resolveFixedTransportMoveType('warp-continuous'), 'warp');
+  assert.equal(transportSubwarpPrefToMoveType(5), 'warp');
+  assert.equal(transportMoveTypeToSubwarpPref('warp-smart'), 0);
+  assert.equal(resolveFixedTransportMoveType('warp-smart'), 'warp');
 });
 
-test('Transport lists Automated in its selector and Supply Chain has one route-wide control', () => {
+test('both route editors offer Warp cont. and Supply Chain has one Automated control', () => {
   for (const sourcePath of ['SLY_Assistant.user.js', path.join('electron-app', 'app', 'SLY_Assistant.user.js')]) {
     const source = readSource(sourcePath);
-    const options = '<option value="5">Warp Smart</option><option value="4">Automated</option>';
-    assert.equal(source.split(options).length - 1, 1);
+    assert.equal(source.match(/>Warp cont\.<\/option>/g)?.length, 2);
+    assert.doesNotMatch(source, />Warp Smart<\/option>/);
     assert.match(source, /transportPlusAutomatedInput\.classList\.add\('transport-plus-automated'\)/);
     assert.match(source, /routeMoveType\.hidden = transportPlusAutomatedInput\.checked/);
-  }
-});
-
-test('production transport paths consume a required-load wait as one Subwarp leg and retain Warp Smart configuration', () => {
-  for (const sourcePath of ['SLY_Assistant.user.js', path.join('electron-app', 'app', 'SLY_Assistant.user.js')]) {
-    const source = readSource(sourcePath);
-    assert.match(source, /resumedRequiredLoadWait/);
-    assert.match(source, /resolveWarpSmartTravelMode\(configuredMoveType, resumedRequiredLoadWait\)/);
-    assert.match(source, /transportEffectiveMoveType/);
-    assert.match(source, /activeLeg\.moveType == 'warp-smart'/);
   }
 });

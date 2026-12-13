@@ -74,6 +74,63 @@ test('dedicated fuel satisfies a checked alternative without a cargo-hold load',
   assert.equal(fleet.state.includes('ERROR: No cargo loaded'),false);
   assert.equal(result.waitingResource,'');
 });
+
+test('Supply Chain Warp Continuous departs empty only for optional cargo and stops on a loading error', async () => {
+  for (const { mode, checked, loadError, expectedWait, expectedDeparture } of [
+    { mode: 'warp-continuous', checked: false, expectedDeparture: true },
+    { mode: 'warp-continuous', checked: true, expectedWait: 'Electronics', expectedDeparture: false },
+    { mode: 'warp-continuous', checked: false, loadError: true, expectedDeparture: false },
+    { mode: 'warp', checked: false, expectedDeparture: false },
+  ]) {
+    const fleet = { state: 'Idle', label: 'Hauler', cargoCapacity: 100, cargoHold: { toBuffer: () => Buffer.alloc(0) } };
+    const departures = [];
+    const waits = [];
+    const c = context({
+      userFleets: [fleet], globalSettings: {}, cargoTypes: [],
+      sageGameAcct: { account: { mints: { ammo: 'ammo', fuel: 'fuel' } } },
+      solanaReadConnection: {
+        getParsedTokenAccountsByOwner: async () => parsed({}),
+        getAccountInfoAndContext: async () => ({}),
+      },
+      tokenProgramPK: { toBuffer: () => Buffer.alloc(0) }, programPK: {},
+      BrowserAnchor: { anchor: { web3: { PublicKey: { findProgramAddressSync: () => ['ata'] } } } },
+      solanaWeb3: { PublicKey: class { toBuffer() { return Buffer.alloc(0); } } },
+      cargoItems: [{ token: 'electronics', name: 'Electronics', size: 2 }],
+      ConvertCoords: coord => coord.split(',').map(Number),
+      getFleetFuelData: async f => {
+        assert.equal(f.moveType, 'warp');
+        return { capacity: 100, amount: 100, fuelNeeded: 10 };
+      },
+      handleTransportRefueling: async () => ({ status: 1 }),
+      getTransportDedicatedCargoAmounts: () => ({}),
+      execDock: async () => ({}), execUndock: async () => ({ slot: 1 }),
+      execCargoFromStarbaseToFleet: async () => {
+        if (loadError) fleet.state = 'ERROR: Cargo transfer failed';
+        return { name: 'NotEnoughResource' };
+      },
+      applyTransportLoadedTotals() {}, persistTransportPlusRouteManifestTotals() {},
+      cLog() {}, FleetTimeStamp: () => '', recordTransportLoadDiagnostic() {}, logTransportCrewDecision() {},
+      updateFleetState: (_fleet, state) => { fleet.state = state; },
+      clearTransportLoadRetry() {}, scheduleTransportLoadRetry: (_fleet, resource) => waits.push(resource),
+      persistFleetTransportRouteState: async (_index, effective, target, route, configured) =>
+        departures.push({ effective, target, route, configured }),
+    });
+    for (const name of [
+      'handleTransportStop', 'handleTransportLoading', 'checkCargo', 'prepareTransportDepartureFuel',
+      'resolveFixedTransportMoveType', 'cloneTransportManifest', 'applyTransportTotalRemaining', 'markTransportRequiredFuelAmounts',
+      'hasTransportManifest', 'buildTransportRequiredLoadThresholds', 'hasUsefulTransportCargoForManifest',
+    ]) vm.runInContext(fn(name), c);
+
+    const requestedCargo = [{ res: 'electronics', amt: 10, cargoTotal: checked }];
+    const ready = await c.handleTransportStop(0, '0,0', '1,0', [{}], requestedCargo, mode, true, 0);
+    assert.equal(ready, expectedDeparture);
+    assert.deepEqual(waits, expectedWait ? [expectedWait] : []);
+    assert.deepEqual(departures, expectedDeparture ? [{ effective: 'warp', target: '1,0', route: 0, configured: mode }] : []);
+    if (loadError) assert.equal(fleet.state, 'ERROR: Cargo transfer failed');
+    if (mode === 'warp') assert.equal(fleet.state, 'ERROR: No cargo loaded');
+  }
+});
+
 test('preflight subtracts inbound unload before deciding whether departure cargo fills the hold', async()=>{
  const fleet={cargoHold:'fleet',cargoCapacity:50715};
  const c=context({globalSettings:{transportKeep1:true},cargoItems:Object.entries(sizes).map(([token,size])=>({token,name:token,size})),
@@ -85,13 +142,13 @@ test('preflight subtracts inbound unload before deciding whether departure cargo
  const result=await c.preflightTransportRequiredLoadRetry(fleet,'0,0',manifest,[{res:'inbound',amt:50715}]);
  assert.equal(result.ready,false,'inbound cargo must not falsely release departure gate');
 });
-for(const mode of ['warp','warp-smart','subwarp']) test(`production stop retry: ${mode} stays read-only, then already-loaded cargo departs`, async()=>{
+for(const mode of ['warp','warp-continuous','subwarp']) test(`production stop retry: ${mode} stays read-only, then already-loaded cargo departs`, async()=>{
   let aboard={};
   let stocks={};
   const moves=[], tx=[];
   const fleet={label:'Phantom',publicKey:'fleet',cargoHold:'hold',cargoCapacity:50715,crewCount:0,requiredCrew:0,passengerCapacity:0,transportLoadRetryResource:'Electronics, Framework'};
   const c=context({userFleets:[fleet],globalSettings:{},cargoItems:Object.entries(sizes).map(([token,size])=>({token,name:token,size})),
-    ConvertCoords:s=>s.split(',').map(Number),resolveWarpSmartTravelMode:(mode,wait)=>mode==='warp-smart'?(wait?'subwarp':'warp'):mode,
+    ConvertCoords:s=>s.split(',').map(Number),
     cloneTransportManifest:m=>m.map(x=>({...x})),applyTransportTotalRemaining:m=>m,
     hasTransportManifest:m=>m.some(x=>x.res&&x.amt>0),
     checkCargo:async(a,b)=>({currentManifest:a,destinationManifest:b,needToLoad:true,needToUnload:false}),
@@ -105,7 +162,7 @@ for(const mode of ['warp','warp-smart','subwarp']) test(`production stop retry: 
     persistFleetTransportRouteState:async(_i,effective)=>moves.push(effective),cLog(){},FleetTimeStamp:()=>'',
     execDock:async()=>{tx.push('dock');throw Error('Unexpected paid work');},
   });
-  for(const name of ['resolveWarpSmartTravelMode','hasTransportFuelRequiredLoadRetry','planTransportCargoUnload','markTransportRequiredFuelAmounts','preflightTransportRequiredLoadRetry','prepareTransportDepartureFuel','handleTransportStop']) vm.runInContext(fn(name),c);
+  for(const name of ['resolveFixedTransportMoveType','planTransportCargoUnload','markTransportRequiredFuelAmounts','preflightTransportRequiredLoadRetry','prepareTransportDepartureFuel','handleTransportStop']) vm.runInContext(fn(name),c);
   for(let n=0;n<3;n++) {
     stocks={electronics:n?10000:0};
     assert.equal(await c.handleTransportStop(0,'0,0','1,1',[{res:'inbound',amt:50000}],manifest,mode,true),false);
@@ -116,10 +173,8 @@ for(const mode of ['warp','warp-smart','subwarp']) test(`production stop retry: 
   aboard={electronics:25357};stocks={};
   assert.equal(await c.handleTransportStop(0,'0,0','1,1',[{res:'inbound',amt:50000}],manifest,mode,true),true);
   assert.deepEqual(tx,[],'ready onboard cargo must not trigger dock/unload/load');
-  assert.deepEqual(moves,[mode==='warp-smart'?'subwarp':mode]);
-  // The wait was consumed. The next ordinary leg resolves Warp Smart to Warp.
+  assert.deepEqual(moves,[mode==='warp-continuous'?'warp':mode]);
   assert.equal(fleet.transportLoadRetryResource,'');
-  assert.equal(c.resolveWarpSmartTravelMode(mode,false),mode==='warp-smart'?'warp':mode);
 });
 test('unload planner merges duplicate entries and applies hold/bank keep-one consistently',()=>{
  const c=context();vm.runInContext(fn('planTransportCargoUnload'),c);
@@ -184,7 +239,7 @@ for (const { name, capacity, roundTrip, expectedMode, reserve, startingFuel = 10
   });
   for (const name of [
     'validateTransportLegFuel', 'getTransportFuelPolicy', 'getFleetFuelData', 'prepareTransportDepartureFuel',
-    'handleTransportRefueling', 'handleTransportStop', 'resolveWarpSmartTravelMode',
+    'handleTransportRefueling', 'handleTransportStop', 'resolveFixedTransportMoveType',
     'cloneTransportManifest', 'applyTransportTotalRemaining', 'markTransportRequiredFuelAmounts', 'hasTransportManifest',
   ]) vm.runInContext(fn(name), c);
 

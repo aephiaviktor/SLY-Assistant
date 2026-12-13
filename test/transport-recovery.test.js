@@ -109,7 +109,7 @@ function transportResumeFixture(savedDeparture = {}) {
   const context = loadFunctions([
     'handleTransport', 'resumeLoadedTransportDeparture', 'recoverTransportMovement', 'prepareTransportDepartureFuel',
     'persistFleetTransportRouteState', 'getLegacyAutomatedRouteLegs', 'getTransportCoordKey',
-    'transportSubwarpPrefToMoveType', 'transportMoveTypeToSubwarpPref', 'resolveWarpSmartTravelMode',
+    'transportSubwarpPrefToMoveType', 'transportMoveTypeToSubwarpPref', 'resolveFixedTransportMoveType',
     'hasLoadedTransportCargoForManifest', 'hasTransportManifest', 'cloneTransportManifest',
     'applyTransportTotalRemaining', 'CoordsEqual', 'CoordsValid', 'ConvertCoords', 'calculateMovementDistance',
   ], {

@@ -167,22 +167,6 @@ test('fuel tank amounts count toward a checked fuel alternative', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(partial)), { entryIndex: 0, res: 'fuel', missing: 50, resources: ['fuel'] });
 });
 
-test('fuel waits resume as the normal cargo route rather than subwarp', () => {
-  const context = vm.createContext({
-    cargoItems: [
-      { token: 'fuel', name: 'Fuel' },
-      { token: 'copper', name: 'Copper Ore' },
-    ],
-    sageGameAcct: { account: { mints: { fuel: 'fuel' } } },
-  });
-  vm.runInContext(`${readFunctionSource('hasTransportFuelRequiredLoadRetry')}; this.has = hasTransportFuelRequiredLoadRetry;`, context);
-
-  assert.equal(context.has('Fuel'), true);
-  assert.equal(context.has('Fuel, Copper Ore'), true);
-  assert.equal(context.has('Copper Ore'), false);
-  assert.equal(context.has(''), false);
-});
-
 test('a checked fuel shortage becomes a departure wait instead of a refuel error', async () => {
   const fleet = { label: 'Phantom', state: 'Idle' };
   const context = vm.createContext({
@@ -606,8 +590,6 @@ test('retry handlers run a read-only required-load preflight before transport tr
   assert.match(source, /handleTransport[\s\S]*?preflightTransportRequiredLoadRetry[\s\S]*?execDock/);
   assert.match(source, /handleTransportStop[\s\S]*?preflightTransportRequiredLoadRetry[\s\S]*?execDock/);
   assert.match(source, /const transportLoadRetryResource = String\(userFleets\[i\]\.transportLoadRetryResource \|\| ''\);/);
-  assert.match(source, /const resumedRequiredLoadWait = configuredMoveType == 'warp-smart' && hasRequiredLoadRetry &&\s*!hasTransportFuelRequiredLoadRetry\(transportLoadRetryResource\);/);
-  assert.match(source, /function hasTransportFuelRequiredLoadRetry\(resourceName\)/);
 });
 
 test('CF-05|06 fresh Copper balances permit topping up and departing at full capacity', () => {

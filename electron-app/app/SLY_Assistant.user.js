@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-338
+// @aephia-version 0.7.35-339
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -12506,11 +12506,16 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 	}
 
 	function transportSubwarpPrefToMoveType(subwarpPref) {
-		return subwarpPref == 5 ? 'warp-smart' : (subwarpPref == 4 ? 'automated' : (subwarpPref == 1 ? 'subwarp' : (subwarpPref == 2 ? 'warpsubwarp' : (subwarpPref == 3 ? 'warp-subwarp-warp' : 'warp'))));
+		if(subwarpPref == 6) return 'warp-continuous';
+		if(subwarpPref == 4) return 'automated';
+		if(subwarpPref == 3) return 'warp-subwarp-warp';
+		if(subwarpPref == 2) return 'warpsubwarp';
+		if(subwarpPref == 1) return 'subwarp';
+		return 'warp';
 	}
 
 	function transportMoveTypeToSubwarpPref(moveType) {
-		if(moveType == 'warp-smart') return 5;
+		if(moveType == 'warp-continuous') return 6;
 		if(moveType == 'automated') return 4;
 		if(moveType == 'subwarp') return 1;
 		if(moveType == 'warpsubwarp') return 2;
@@ -12518,9 +12523,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return 0;
 	}
 
-	function resolveWarpSmartTravelMode(configuredMoveType, resumedRequiredLoadWait = false) {
-		if(configuredMoveType != 'warp-smart') return configuredMoveType;
-		return resumedRequiredLoadWait ? 'subwarp' : 'warp';
+	function resolveFixedTransportMoveType(moveType) {
+		return moveType === 'warp-continuous' || moveType === 'warp-smart' ? 'warp' : moveType;
 	}
 
 	function cloneAutomatedInventory(inventory) {
@@ -12661,15 +12665,6 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		fleet.automatedTravelPlanEstimated = false;
 		fleet.automatedTravelPlanStockLimited = false;
 		fleet.automatedTravelPlanPending = pending;
-	}
-
-	function hasTransportFuelRequiredLoadRetry(resourceName) {
-		const parts = String(resourceName || '').split(',').map(value => value.trim()).filter(Boolean);
-		if(parts.length < 1) return false;
-		const fuelNames = new Set((cargoItems || [])
-			.filter(item => item && item.token === sageGameAcct.account.mints.fuel.toString())
-			.map(item => String(item.name || item.token)));
-		return parts.some(part => fuelNames.has(part));
 	}
 
 	function calculateAutomatedTravelMode({ manifest = [], loadedCargo = [], cargoCapacity = 0, ammoCapacity = 0, fuelCapacity = 0, ammoMint = '', fuelMint = '', cargoSizes = {} }) {
@@ -14157,7 +14152,9 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const routes = [];
 		for(let routeIndex=0; routeIndex<routeCount; routeIndex++) {
 			const savedRoute = savedRoutes[routeIndex] || {};
-			const routeSubwarpPref = typeof savedRoute.subwarpPref != 'undefined' ? savedRoute.subwarpPref : transportMoveTypeToSubwarpPref(savedRoute.moveType);
+			// Use standard Warp for retired Warp Smart routes. Empty departures require opting in.
+			const moveType = savedRoute.moveType === 'warp-smart' ? 'warp'
+				: savedRoute.moveType || transportSubwarpPrefToMoveType(savedRoute.subwarpPref);
 			const savedManifest = Array.isArray(savedRoute.manifest) ? savedRoute.manifest : [];
 			const totalContext = routeContexts[routeIndex] || {};
 			const manifest = [];
@@ -14183,8 +14180,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				});
 			}
 			routes.push({
-				subwarpPref: routeSubwarpPref || 0,
-				moveType: savedRoute.moveType || transportSubwarpPrefToMoveType(routeSubwarpPref || 0),
+				subwarpPref: transportMoveTypeToSubwarpPref(moveType),
+				moveType,
 				manifest: manifest
 			});
 		}
@@ -14430,9 +14427,9 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			let fleetSubwarpPref = document.createElement('select');
 			fleetSubwarpPref.style.width = '85px';
 			fleetSubwarpPref.style.display = fleetParsedData && fleetParsedData.assignment == 'Supply Chain' ? 'none' : 'inline-block';
-			fleetSubwarpPref.innerHTML = '<option value="5">Warp Smart</option><option value="4">Automated</option><option value="0">Warp</option><option value="1">Subwarp</option><option value="2">Warp(SB) / Subwarp</option><option value="3">Warp, Subwarp, Warp, ...</option>';
+			fleetSubwarpPref.innerHTML = '<option value="6" title="Warp Continuous: continue with an empty hold when no cargo is required.">Warp cont.</option><option value="4">Automated</option><option value="0">Warp</option><option value="1">Subwarp</option><option value="2">Warp(SB) / Subwarp</option><option value="3">Warp, Subwarp, Warp, ...</option>';
 			if(fleetParsedData) { if(fleetParsedData.subwarpPref == 'false') fleetParsedData.subwarpPref=0; if(fleetParsedData.subwarpPref == 'true') fleetParsedData.subwarpPref=1; } // compatibility to old version
-			fleetSubwarpPref.value = fleetParsedData && fleetParsedData.subwarpPref ? fleetParsedData.subwarpPref : 0;
+			fleetSubwarpPref.value = transportMoveTypeToSubwarpPref(transportSubwarpPrefToMoveType(fleetParsedData?.subwarpPref));
 			let fleetSubwarpPrefTd = document.createElement('td');
 			fleetSubwarpPrefTd.appendChild(fleetSubwarpPref);
 
@@ -14957,7 +14954,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				let routeMoveType = document.createElement('select');
 				routeMoveType.classList.add('transport-plus-movetype');
 				routeMoveType.style.width = '110px';
-				routeMoveType.innerHTML = '<option value="5">Warp Smart</option><option value="0">Warp</option><option value="1">Subwarp</option><option value="2">Warp(SB) / Subwarp</option><option value="3">Warp, Subwarp, Warp, ...</option>';
+				routeMoveType.innerHTML = '<option value="6" title="Warp Continuous: continue with an empty hold when no cargo is required.">Warp cont.</option><option value="0">Warp</option><option value="1">Subwarp</option><option value="2">Warp(SB) / Subwarp</option><option value="3">Warp, Subwarp, Warp, ...</option>';
 				// Keep existing mixed routes editable until the user chooses the route-wide setting.
 				if(routeData.moveType === 'automated') {
 					const savedMode = document.createElement('option');
@@ -16506,7 +16503,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				userFleets[userFleetIndex].transportPlusTarget2 = transportPlusTargetValues[1] || '';
 				userFleets[userFleetIndex].transportPlusTargets = transportPlusTargetValues;
 				userFleets[userFleetIndex].transportPlusRouteIndex = fleetTransportPlusRouteIndex;
-				userFleets[userFleetIndex].moveType = moveType;
+				userFleets[userFleetIndex].moveType = resolveFixedTransportMoveType(moveType);
 				userFleets[userFleetIndex].scanBlock = scanBlock;
 				userFleets[userFleetIndex].scanMin = scanMin;
 				userFleets[userFleetIndex].scanMin2 = scanMin2;
@@ -17728,7 +17725,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-338', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-339', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
@@ -19085,7 +19082,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 					legs: getLegacyAutomatedRouteLegs(sourceCoord, destCoord, destinationManifest, arrivalManifest),
 					currentLegIndex: 0
 				})
-				: resolveWarpSmartTravelMode(moveType, false);
+				: resolveFixedTransportMoveType(moveType);
 
 			// Loaded cargo proves which leg was prepared, but it does not prove the
 			// propulsion tank was filled before the reload/update. Only bypass the
@@ -19146,7 +19143,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			let effectiveMoveType = leg.moveType || userFleets[i].moveType;
 			const configuredMoveType = leg.configuredMoveType || effectiveMoveType;
 			if(effectiveMoveType == 'automated') effectiveMoveType = await resolveAutomatedTravelMode(userFleets[i], leg.destinationManifest || [], leg.forecastContext);
-			else effectiveMoveType = resolveWarpSmartTravelMode(effectiveMoveType, false);
+			else effectiveMoveType = resolveFixedTransportMoveType(effectiveMoveType);
 			userFleets[i].moveType = effectiveMoveType;
 			await persistFleetTransportRouteState(i, effectiveMoveType, leg.destCoord, leg.routeIndex, configuredMoveType);
 			cLog(1,`${FleetTimeStamp(userFleets[i].label)} ${logPrefix} - recovered route to ${leg.destCoord} (${recovery.reason})`);
@@ -19311,16 +19308,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const configuredMoveType = transportSubwarpPrefToMoveType(fleetParsedData.subwarpPref || 0);
 		const transportLoadRetryResource = String(userFleets[i].transportLoadRetryResource || '');
 		const hasRequiredLoadRetry = !!transportLoadRetryResource;
-		const resumedRequiredLoadWait = configuredMoveType == 'warp-smart' && hasRequiredLoadRetry &&
-			!hasTransportFuelRequiredLoadRetry(transportLoadRetryResource);
 		if(configuredMoveType == 'automated') userFleets[i].moveType = 'warp';
-		else if(configuredMoveType == 'warp-smart') {
-			const persistedEffectiveMoveType = String(fleetParsedData.transportEffectiveMoveType || '');
-			const hasPersistedMoveTarget = !!String(fleetParsedData.moveTarget || '').trim();
-			userFleets[i].moveType = hasPersistedMoveTarget && ['warp', 'subwarp'].includes(persistedEffectiveMoveType)
-				? persistedEffectiveMoveType
-				: resolveWarpSmartTravelMode(configuredMoveType, false);
-		}
+		else if(configuredMoveType === 'warp-continuous') userFleets[i].moveType = 'warp';
 		const targetTotalContext = getLegacyTransportTotalContext('transportResource1', userFleets[i].starbaseCoord, userFleets[i].destCoord);
 		const starbaseTotalContext = getLegacyTransportTotalContext('transportSBResource1', userFleets[i].starbaseCoord, userFleets[i].destCoord);
         let targetCargoManifest = [
@@ -19342,7 +19331,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			await maybeFinalizeFleetTelemetryCostCycle(userFleets[i], fleetParsedData, getFleetTelemetryHomeStarbaseName(userFleets[i], fleetParsedData), 2);
 		}
 
-		const recoveryMoveType = configuredMoveType == 'automated' ? configuredMoveType : userFleets[i].moveType;
+		const recoveryMoveType = ['automated', 'warp-continuous'].includes(configuredMoveType) ? configuredMoveType : userFleets[i].moveType;
 		const routeLegs = getLegacyAutomatedRouteLegs(userFleets[i].starbaseCoord, userFleets[i].destCoord, targetCargoManifest, starbaseCargoManifest);
 		const recoveryLegs = routeLegs.map((leg, currentLegIndex) => ({
 			...leg,
@@ -19521,7 +19510,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
                     //Loading at Starbase
                     if (hasTransportManifest(targetLoadManifest)) {
                         const dedicatedCargo = getTransportDedicatedCargoAmounts(refuelResp, fuelData);
-                        const loadedCargoResult = await handleTransportLoading(i, userFleets[i].starbaseCoord, targetLoadManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource);
+                        const loadedCargoResult = await handleTransportLoading(i, userFleets[i].starbaseCoord, targetLoadManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource, configuredMoveType);
                         cLog(4,`${FleetTimeStamp(userFleets[i].label)} loadedCargo: `, loadedCargoResult.success);
                         if(!loadedCargoResult.success) {
                             //const newFleetState = `ERROR: No more cargo to load`;
@@ -19569,11 +19558,9 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 						currentLegIndex: 0
 					});
 					userFleets[i].automatedTravelMoveType = userFleets[i].moveType;
-				} else if(configuredMoveType == 'warp-smart') {
-					userFleets[i].moveType = resolveWarpSmartTravelMode(configuredMoveType, resumedRequiredLoadWait);
 				}
                 userFleets[i].resupplying = false;
-                if(configuredMoveType == 'automated' || configuredMoveType == 'warp-smart') {
+                if(configuredMoveType == 'automated' || configuredMoveType == 'warp-continuous') {
                     await persistFleetTransportRouteState(i, userFleets[i].moveType, userFleets[i].destCoord, null, configuredMoveType);
                 } else userFleets[i].moveTarget = userFleets[i].destCoord;
                 cLog(3,`${FleetTimeStamp(userFleets[i].label)} userFleets[i]: `, userFleets[i]);
@@ -19715,7 +19702,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
                     //Loading at Target
                     if(hasTransportManifest(starbaseLoadManifest)) {
                         const dedicatedCargo = getTransportDedicatedCargoAmounts(refuelResp, fuelData);
-                        const loadedCargoResult = await handleTransportLoading(i, userFleets[i].destCoord, starbaseLoadManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource);
+                        const loadedCargoResult = await handleTransportLoading(i, userFleets[i].destCoord, starbaseLoadManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource, configuredMoveType);
                         cLog(4,`${FleetTimeStamp(userFleets[i].label)} loadedCargo: `, loadedCargoResult.success);
                         if(!loadedCargoResult.success) {
                             //const newFleetState = `ERROR: No more cargo to load`;
@@ -19763,11 +19750,9 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 						currentLegIndex: 1
 					});
 					userFleets[i].automatedTravelMoveType = userFleets[i].moveType;
-				} else if(configuredMoveType == 'warp-smart') {
-					userFleets[i].moveType = resolveWarpSmartTravelMode(configuredMoveType, resumedRequiredLoadWait);
 				}
                 userFleets[i].resupplying = false;
-                if(configuredMoveType == 'automated' || configuredMoveType == 'warp-smart') {
+                if(configuredMoveType == 'automated' || configuredMoveType == 'warp-continuous') {
                     await persistFleetTransportRouteState(i, userFleets[i].moveType, userFleets[i].starbaseCoord, null, configuredMoveType);
                 } else userFleets[i].moveTarget = userFleets[i].starbaseCoord;
                 cLog(3,`${FleetTimeStamp(userFleets[i].label)} userFleets[i]: `, userFleets[i]);
@@ -19862,9 +19847,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const configuredMoveType = moveType;
 		const transportLoadRetryResource = String(userFleets[i].transportLoadRetryResource || '');
 		const hasRequiredLoadRetry = !!transportLoadRetryResource;
-		const resumedRequiredLoadWait = configuredMoveType == 'warp-smart' && hasRequiredLoadRetry &&
-			!hasTransportFuelRequiredLoadRetry(transportLoadRetryResource);
-		userFleets[i].moveType = configuredMoveType == 'automated' ? 'warp' : resolveWarpSmartTravelMode(configuredMoveType, false);
+		userFleets[i].moveType = configuredMoveType == 'automated' ? 'warp' : resolveFixedTransportMoveType(configuredMoveType);
 		userFleets[i].resupplying = true;
 
 		let sourceCargoManifest = cloneTransportManifest(currentManifest);
@@ -19993,7 +19976,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 
 			if(hasDestinationManifest) {
 				const dedicatedCargo = getTransportDedicatedCargoAmounts(refuelResp, fuelData);
-				const loadedCargoResult = await handleTransportLoading(i, sourceCoord, destinationCargoManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource);
+				const loadedCargoResult = await handleTransportLoading(i, sourceCoord, destinationCargoManifest, transportLoadUnloadSingleTx, transportLoadUnloadSingleTx ? unloadedAmountInTransaction : 0, fuelLoadedThisStop, dedicatedCargo.amounts, dedicatedCargo.freeByResource, configuredMoveType);
 				cLog(4,`${FleetTimeStamp(userFleets[i].label)} loadedCargo: `, loadedCargoResult.success);
 				if(!loadedCargoResult.success) {
 					cLog(1,`${FleetTimeStamp(userFleets[i].label)} ERROR: Unexpected error on cargo load.`);
@@ -20039,8 +20022,6 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				forcedMoveType: fuelData.forcedMoveType
 			});
 			userFleets[i].automatedTravelMoveType = userFleets[i].moveType;
-		} else if(configuredMoveType == 'warp-smart') {
-			userFleets[i].moveType = resolveWarpSmartTravelMode(configuredMoveType, resumedRequiredLoadWait);
 		}
 		await persistFleetTransportRouteState(i, userFleets[i].moveType, destCoord, routeIndex, configuredMoveType);
 		userFleets[i].resupplying = false;
@@ -20097,12 +20078,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 						userFleets[i].moveType = userFleets[i].automatedTravelMoveType ||
 							(['warp', 'subwarp'].includes(savedMode) ? savedMode : fleetState === 'MoveWarp' ? 'warp' : 'subwarp');
 					}
-					else if(activeLeg.moveType == 'warp-smart') {
-						const persistedEffectiveMoveType = String(fleetParsedData.transportEffectiveMoveType || '');
-						userFleets[i].moveType = ['warp', 'subwarp'].includes(userFleets[i].moveType)
-							? userFleets[i].moveType
-							: (['warp', 'subwarp'].includes(persistedEffectiveMoveType) ? persistedEffectiveMoveType : 'warp');
-					} else userFleets[i].moveType = activeLeg.moveType;
+					else userFleets[i].moveType = resolveFixedTransportMoveType(activeLeg.moveType);
 					userFleets[i].moveTarget = activeMoveTarget;
 					userFleets[i].transportPlusRouteIndex = activeLeg.routeIndex;
 				}
@@ -20528,7 +20504,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		return { fuelUnloadDeficit, transactions, unloadedAmount, unloadedResources: Array.from(new Set(unloadedResources)), error };
 	}
 
-	async function handleTransportLoading(i, starbaseCoords, transportManifest, returnTx, alreadyUnloadedInTransaction, fuelLoadedThisStop = 0, dedicatedCargoAmounts = null, dedicatedFreeByResource = null) {
+	async function handleTransportLoading(i, starbaseCoords, transportManifest, returnTx, alreadyUnloadedInTransaction, fuelLoadedThisStop = 0, dedicatedCargoAmounts = null, dedicatedFreeByResource = null, configuredMoveType = 'warp') {
 		cLog(1,`${FleetTimeStamp(userFleets[i].label)} 📦 Loading Transport`);
 		updateFleetState(userFleets[i], 'Loading');
 
@@ -20679,7 +20655,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 			const dedicatedAmount = Math.max(0, Number(amount || 0));
 			if(dedicatedAmount > 0) cargoAlreadyOnboard[mint] = (cargoAlreadyOnboard[mint] || 0) + dedicatedAmount;
 		}
-	        if (!requiredLoadWait && totalLoadedThisStop <= 0 && expectedCnt > 0 && !hasUsefulTransportCargoForManifest(transportManifest, cargoAlreadyOnboard, usefulDedicatedCargoAmounts)) {
+		const allowEmptyDeparture = configuredMoveType === 'warp-continuous' && !loadThresholds.some(entry => entry.requiredLoad);
+	        if (!allowEmptyDeparture && !requiredLoadWait && totalLoadedThisStop <= 0 && expectedCnt > 0 && !hasUsefulTransportCargoForManifest(transportManifest, cargoAlreadyOnboard, usefulDedicatedCargoAmounts)) {
 	            updateFleetState(userFleets[i], 'ERROR: No cargo loaded');
 	            cLog(2,`${FleetTimeStamp(userFleets[i].label)} ERROR: No cargo, ammo, or fuel loaded`);
 	            if(globalSettings.emailNoCargoLoaded) await sendEMail(userFleets[i].label + ' no cargo loaded', notEnoughInfo);
@@ -22463,7 +22440,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 				let cargoMineFallbackStarted = !!fleetParsedData?.cargoMineFallbackStarted;
 				let cargoMineWaitingResource = String(fleetParsedData?.cargoMineWaitingResource || '');
 				let fleetStarbase = fleetParsedData && fleetParsedData.starbase ? fleetParsedData.starbase : '';
-				let fleetMoveType = fleetParsedData && fleetParsedData.moveType ? fleetParsedData.moveType : 'warp';
+				let fleetMoveType = resolveFixedTransportMoveType(fleetParsedData?.moveType || 'warp');
 				let fleetMoveTarget = fleetParsedData && fleetParsedData.moveTarget ? fleetParsedData.moveTarget : '';
 				let fleetTransportPlusRouteIndex = getTransportPlusRouteIndex(fleetParsedData);
 
