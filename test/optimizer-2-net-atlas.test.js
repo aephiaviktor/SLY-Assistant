@@ -69,7 +69,7 @@ test('all factions retain their configured Optimizer 2 pool when pricing history
 	const pools = source.match(/const UPGRADE_AUTOMATION_ATLAS_POOL_OVERRIDES = [^\n]+;/)?.[0];
 	assert.ok(pools);
 	vm.runInContext(`${pools}\n${extractFunction('normalizeUpgradeAutomationLpInstance')}\n${extractFunction('resolveUpgradeAutomationOptimizer2AtlasPool')}; this.resolvePool = resolveUpgradeAutomationOptimizer2AtlasPool;`, context);
-	for (const [faction, expected] of [['MUD', 1_991_250], ['ONI', 2_000_000], ['UST', 2_000_000], ['USTUR', 2_000_000]]) {
+	for (const [faction, expected] of [['MUD', 2_000_000], ['ONI', 2_000_000], ['UST', 2_000_000], ['USTUR', 2_000_000]]) {
 		assert.equal(context.resolvePool(faction, null), expected);
 		assert.equal(context.resolvePool(faction, { atlasPool: 123 }), expected);
 	}

@@ -24,12 +24,12 @@ The existing requirement for seven completed days with positive LP remains.
 
 ### ATLAS reward pools
 
-The operator confirmed these daily pools on 2026-11-14. All three are hardcoded
+The operator confirmed the current daily pools on 2026-12-14. All three are configured
 in `UPGRADE_AUTOMATION_ATLAS_POOL_OVERRIDES`, in whole ATLAS:
 
 | Faction | ATLAS per day |
 | --- | ---: |
-| MUD | 1,991,250 |
+| MUD | 2,000,000 |
 | ONI | 2,000,000 |
 | UST / USTUR | 2,000,000 |
 

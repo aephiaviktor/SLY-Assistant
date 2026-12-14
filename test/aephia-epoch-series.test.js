@@ -173,7 +173,7 @@ test('rejects invalid or unsafe LP amounts rather than inventing zero totals', (
 
 test('all factions use the operator-confirmed daily pools regardless of API token fields', () => {
   const ctx = runtime();
-  for (const [faction, expected] of [['MUD', 1991250], ['ONI', 2000000], ['UST', 2000000]]) {
+  for (const [faction, expected] of [['MUD', 2000000], ['ONI', 2000000], ['UST', 2000000]]) {
     for (const totalTokens of [null, undefined, 0, 'bad', '100000000000000']) {
       assert.equal(ctx.getUpgradeAutomationEpochAtlasPool({ dayIndex: today, totalTokens }, faction), expected);
     }
@@ -197,7 +197,7 @@ test('the actual LP control calculation uses Aephia history and the latest curre
 });
 
 test('pricing and Optimizer 2 work for every faction without an API reward-pool field', async () => {
-  for (const [faction, apiKey, expected] of [['MUD', 'MUD', 1991250], ['ONI', 'ONI', 2000000], ['UST', 'Ustur', 2000000], ['USTUR', 'USTUR', 2000000]]) {
+  for (const [faction, apiKey, expected] of [['MUD', 'MUD', 2000000], ['ONI', 'ONI', 2000000], ['UST', 'Ustur', 2000000], ['USTUR', 'USTUR', 2000000]]) {
     const ctx = runtime({ globalSettings: { upgradeAutomationLpInstance: faction }, fetch: async () => response(summary(apiKey)) });
     const pricing = await ctx.fetchUpgradeAutomationPricingHistory(now);
     assert.equal(pricing.error, '');
@@ -217,7 +217,7 @@ test('switching factions shares the summary download but keeps each faction LP a
   data.interval.factions.Ustur = summary('Ustur').interval.factions.Ustur.map(row => ({ ...row, redeemedLp: String(Number(row.redeemedLp) * 3) }));
   let calls = 0;
   const ctx = runtime({ fetch: async () => { calls++; return response(data); } });
-  for (const [faction, instance, lp, pool] of [['MUD', 1, 9000000000, 1991250], ['ONI', 2, 18000000000, 2000000], ['UST', 3, 27000000000, 2000000]]) {
+  for (const [faction, instance, lp, pool] of [['MUD', 1, 9000000000, 2000000], ['ONI', 2, 18000000000, 2000000], ['UST', 3, 27000000000, 2000000]]) {
     ctx.globalSettings.upgradeAutomationLpInstance = faction;
     const epochs = await ctx.fetchUpgradeAutomationEpochSeries(instance, now);
     const control = ctx.computeUpgradeAutomationControl(epochs, now);
