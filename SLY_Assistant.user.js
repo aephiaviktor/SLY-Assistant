@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-341
+// @aephia-version 0.7.35-342
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -3851,7 +3851,8 @@
 			if (netDiff !== 0) return netDiff;
 			return String(a.displayName || a.name || '').localeCompare(String(b.displayName || b.name || ''));
 		});
-		const economicMassOf = row => Number(row.inventoryPhantom || 0) * Number(row.optimizer2NetAtlasPerSecond || 0);
+		const targetInventoryExponent = 0.5;
+		const economicMassOf = row => Number(row.inventoryPhantom) ** targetInventoryExponent * row.optimizer2NetAtlasPerSecond;
 		let bestPartition = null;
 		for (let boundary = 1; boundary < orderedRows.length; boundary++) {
 			const sourceCandidates = orderedRows.slice(0, boundary);
@@ -17728,7 +17729,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-341', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-342', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),

@@ -123,6 +123,7 @@ test('current ONI epoch inputs create colored pools and reallocate target crew',
 	const electronics = result.rows.find(row => row.name === 'Electronics');
 	const electromagnet = result.rows.find(row => row.name === 'Electromagnet');
 	assert.equal(framework.optimizer2Source, true);
+	assert.equal(result.sourcePoolMass, Math.sqrt(framework.inventoryPhantom) * framework.optimizer2NetAtlasPerSecond);
 	assert.equal(electronics.optimizer2Destination, true);
 	assert.equal(electromagnet.optimizer2Destination, true);
 	assert.equal(framework.optimizer2Crew, 0);
