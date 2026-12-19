@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-342
+// @aephia-version 0.7.35-343
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -425,6 +425,9 @@
 	let upgradeAutomationLpControlError = '';
 	let upgradeAutomationUninstalledLp = null;
 	let upgradeAutomationExecutionSummary = null;
+	let phantomCrewRecommendation = null;
+	let phantomCrewRefreshPending = false;
+	let phantomCrewInventoryFaction = '';
 	let upgradeAutomationExecutionSummaryError = '';
 	let upgradeAutomationExecutionCrewDebug = '';
 	let upgradeAutomationSchedulerDebug = '';
@@ -778,6 +781,8 @@
 	}
 
 	async function refreshUpgradeAutomationInfluxStats() {
+		const inventoryFaction = normalizeUpgradeAutomationLpInstance(globalSettings?.upgradeAutomationLpInstance);
+		phantomCrewInventoryFaction = '';
 		try {
 			const upgradeResult = await fetchInfluxUpgrading24h();
 			upgradeAutomationInfluxUpgrade24h = upgradeResult?.map || {};
@@ -820,6 +825,11 @@
 			upgradeAutomationInfluxInventoryGlobalWeightedDrain = {};
 			upgradeAutomationInfluxInventoryDrainError = String(e?.message || e || 'unknown_error');
 		}
+		if (!upgradeAutomationInfluxInventoryError && !upgradeAutomationInfluxInventoryGlobalError &&
+			!upgradeAutomationInfluxCraft24hError && !upgradeAutomationInfluxInventoryDrainError &&
+			['Framework', 'Electronics'].every(name => Number.isFinite(upgradeAutomationInfluxInventoryGlobal[name]))) {
+			phantomCrewInventoryFaction = inventoryFaction;
+		}
 		try {
 			const lpControlResult = await fetchUpgradeAutomationLpControl();
 			if (lpControlResult) {
@@ -841,6 +851,8 @@
 				upgradeAutomationExecutionSummary = executionSummaryResult;
 				window.schedulerSummary = upgradeAutomationExecutionSummary; // Viktor: debug access
 				upgradeAutomationExecutionSummaryError = '';
+				// Advisory only. Never delay the scheduler while reading crew settings.
+				void refreshPhantomCrewRecommendation(executionSummaryResult);
 			} else {
 				upgradeAutomationExecutionSummaryError = 'execution_summary_empty_result';
 			}
@@ -848,6 +860,104 @@
 			upgradeAutomationExecutionSummaryError = String(e?.message || e || 'unknown_error');
 		}
 		try { renderAssistStats(); } catch (e) {}
+	}
+
+	function phantomCrewAdjustment(framework, electronics, phantomCrew, craftingCrew) {
+		const low = Math.min(framework, electronics);
+		const high = Math.max(framework, electronics);
+		let percent = 0;
+		if (low > 20) percent = low > 25 ? 10 : 5;
+		if (high < 10) percent = high < 5 ? -10 : -5;
+		if (!percent) return 0;
+
+		const amount = (phantomCrew + craftingCrew) * Math.abs(percent) / 100;
+		const hundreds = Math.round(amount / 100);
+		const available = percent > 0 ? craftingCrew : phantomCrew;
+		return Math.sign(percent) * Math.min(hundreds, Math.floor(available / 100)) * 100;
+	}
+
+	async function nextPhantomCrewRecommendation(previous, summary) {
+		const { crewTotal, lpInstanceKey, crewSampleUtc } = summary;
+		const day = crewSampleUtc.slice(0, 10);
+		const hour = crewSampleUtc.slice(0, 13);
+		if (previous?.nextCheck > day || previous?.checkedHour >= hour) return previous;
+		if (!Number.isSafeInteger(crewTotal) || crewTotal < 0) return previous;
+
+		// Check the uncapped on-chain headcount before replacing yesterday's target.
+		if (previous?.delta && !previous.nextCheck) {
+			const remaining = previous.target - crewTotal;
+			if (remaining * previous.delta <= 0) {
+				const nextCheck = new Date(Date.parse(day) + 7 * 86400000).toISOString().slice(0, 10);
+				return { ...previous, checkedHour: hour, movedOn: day, nextCheck };
+			}
+			if (previous.day === day) {
+				const amount = Math.min(Math.abs(remaining), Math.abs(previous.delta));
+				return { ...previous, checkedHour: hour, remaining: Math.sign(previous.delta) * amount };
+			}
+		}
+		if (previous?.day === day) return previous;
+		if (!summary.crewInventoryReady || !crewTotal) return previous;
+
+		const rows = summary.optimizer2Plan.rows;
+		const buffers = ['Framework', 'Electronics'].map(name => rows.find(row => row.name === name)?.neutralBufferDays);
+		if (buffers.some(days => typeof days !== 'number' || !(days >= 0))) return previous;
+		const phantom = UPGRADE_AUTOMATION_FACTION_CONFIG[lpInstanceKey].phantomCrewCoords;
+		const configs = await readAutomatedCraftConfigs();
+		// The configured output stays Electronics while Hydrocarbon or Polymer is running.
+		const craftingCrew = configs.reduce((total, config) => {
+			const location = getTransportCoordKey(config.coordinates);
+			const component = getUpgradeAutomationPerformanceComponentName(config.item);
+			if (!location || location === phantom || config.lpAutomationManaged ||
+				!UPGRADE_AUTOMATION_NEUTRAL_COMPONENT_ORDER.includes(component)) return total;
+			return total + Number(config.crew);
+		}, 0);
+		let delta = phantomCrewAdjustment(buffers[0], buffers[1], crewTotal, craftingCrew);
+		// A partial transfer should not move the goalposts at midnight.
+		if (!previous?.nextCheck && previous?.delta * delta > 0) {
+			const remaining = previous.target - crewTotal;
+			if (Math.abs(remaining) < Math.min(Math.abs(previous.delta), Math.abs(delta))) delta = remaining;
+		}
+		return { day, checkedHour: hour, delta, remaining: delta, target: crewTotal + delta };
+	}
+
+	function phantomCrewStateKey(faction, profile) {
+		return UPGRADE_AUTOMATION_STATE_PREFIX + 'phantomCrew:' + faction + ':' + profile;
+	}
+
+	async function refreshPhantomCrewRecommendation(summary) {
+		if (phantomCrewRefreshPending || !summary.crewProfile) return;
+		const key = phantomCrewStateKey(summary.lpInstanceKey, summary.crewProfile);
+		phantomCrewRefreshPending = true;
+		try {
+			const cached = phantomCrewRecommendation?.key === key;
+			const previous = cached
+				? phantomCrewRecommendation.state : await getParsedGmValue(key);
+			const state = await nextPhantomCrewRecommendation(previous, summary);
+			if (state && state !== previous) {
+				await GM.setValue(key, JSON.stringify(state));
+				scheduleSlyaStateBackup('phantom-crew-recommendation');
+			}
+			phantomCrewRecommendation = { key, state };
+			if (!cached || state !== previous) renderAssistStats();
+		} catch (error) {
+			console.warn('[SLYA] Phantom crew recommendation unavailable', error);
+		} finally {
+			phantomCrewRefreshPending = false;
+		}
+	}
+
+	function formatPhantomCrewRecommendation(state, settings, day) {
+		if (!state) return 'Waiting for Neutral data';
+		const cap = Number(settings.upgradeAutomationMaxPhantomCrew);
+		const reminder = state.delta > 0 && !settings.upgradeAutomationPhantomCrewUnlimited && cap > 0 && cap < state.target
+			? '<br><small>Raise Phantom Max to ' + state.target + '</small>' : '';
+		if (state.nextCheck > day) return '&#9989; Next check on ' + state.nextCheck.slice(2) + reminder;
+		if (state.nextCheck || state.day !== day) return 'Waiting for Neutral data';
+		if (!state.delta) return 'Keep current allocation';
+		const destination = state.delta > 0 ? 'Phantom' : 'crafting';
+		const color = state.delta > 0 ? '#80e58a' : '#ffb366';
+		return '<span style="color:' + color + '">Move ' + Math.abs(state.remaining) + ' crew to ' +
+			destination + '</span>' + reminder;
 	}
 
 	async function getUpgradeAutomationEventSumsWindow(nowMs = Date.now(), hours = 24) {
@@ -4473,6 +4583,7 @@
 		);
 		const targetBaselineByName = new Map(targetBaselineRows.map(row => [row.name, row]));
 		const neutralComponentPlan = computeUpgradeAutomationNeutralPlan(effectiveCrewTotal, installedTodayByComponent, now, specialRiskControl);
+		const crewInventoryReady = phantomCrewInventoryFaction === lpInstanceKey;
 		for (const row of neutralComponentPlan) {
 			const baseline = targetBaselineByName.get(row.name);
 			row.targetBaselineCrew = Math.max(0, Math.floor(Number(baseline?.crew || 0)));
@@ -4561,6 +4672,10 @@
 		}
 		const lpAutomationSchedule = getUpgradeAutomationScheduleState({ neutralComponentPlan: selectedOptimizerPlan.rows, remainingHours }, globalSettings, now);
 		return {
+			lpInstanceKey,
+			crewProfile: userProfileAcct?.toBase58?.(),
+			crewSampleUtc: now.toISOString(),
+			crewInventoryReady,
 			utcTime: now.toISOString().slice(11, 19),
 			remainingHours,
 			remainingHoursFloor: planning.remainingHoursFloor,
@@ -7323,7 +7438,16 @@
 					? `Expected additional LP by 00:00 UTC from active and uninstalled upgrade jobs using each player/component's median restart delay over the last 7 days. Uninstalled jobs older than 24 hours are excluded. Latest snapshot: ${expectedLpSnapshotTime || 'unknown'}; profiles: ${expectedLpProfiles}; rows: ${expectedLpRows}.`
 					: `Unavailable${upgradeAutomationLpControl?.expectedLpByEodError ? ': ' + String(upgradeAutomationLpControl.expectedLpByEodError) : ''}`;
 				content += '<tr><td>Faction LP Installed Today</td><td align="right">' + Math.round(lpToday).toLocaleString() + '</td><td title="' + expectedLpTitle.replace(/["<>]/g, '') + '">Expected Additional LP by EOD</td><td align="right" title="' + expectedLpTitle.replace(/["<>]/g, '') + '">' + (expectedLpByEod !== null ? Math.round(expectedLpByEod).toLocaleString() : '-') + '</td><td>Expected Total LP by EOD</td><td align="right">' + (expectedTotalLpByEod !== null ? Math.round(expectedTotalLpByEod).toLocaleString() : '-') + '</td></tr>';
-				if (upgradeAutomationUninstalledLp) content += '<tr><td>Uninstalled LP (&lt;24h)</td><td align="right">' + Math.round(Number(upgradeAutomationUninstalledLp.under24hLp || 0)).toLocaleString() + '</td><td>Uninstalled LP (&gt;24h)</td><td align="right">' + Math.round(Number(upgradeAutomationUninstalledLp.over24hLp || 0)).toLocaleString() + '</td></tr>';
+				const adviceKey = phantomCrewStateKey(selectedFaction, upgradeAutomationExecutionSummary?.crewProfile);
+				const advice = phantomCrewRecommendation?.key === adviceKey ? phantomCrewRecommendation.state : null;
+				content += '<tr>';
+				if (upgradeAutomationUninstalledLp) {
+					content += '<td>Uninstalled LP (&lt;24h)</td><td align="right">' + Math.round(Number(upgradeAutomationUninstalledLp.under24hLp || 0)).toLocaleString() + '</td><td>Uninstalled LP (&gt;24h)</td><td align="right">' + Math.round(Number(upgradeAutomationUninstalledLp.over24hLp || 0)).toLocaleString() + '</td>';
+				} else {
+					content += '<td colspan="4"></td>';
+				}
+				content += '<td>Phantom Crew Recommendation</td><td align="right">' +
+					formatPhantomCrewRecommendation(advice, globalSettings, new Date().toISOString().slice(0, 10)) + '</td></tr>';
 				content += '<tr><td>LP Faction yday</td><td align="right">' + (lpFactionYesterdayRaw != null && Number.isFinite(lpFactionYesterday) ? Math.round(lpFactionYesterday).toLocaleString() : '-') + '</td><td>LP Installed yday</td><td align="right">' + (lpInstalledYesterdayRaw != null && Number.isFinite(lpInstalledYesterday) ? Math.round(lpInstalledYesterday).toLocaleString() : '-') + '</td><td></td><td></td></tr>';
 				content += '<tr><td colspan="6">&nbsp;</td></tr>';
 				content += '<tr><td>Player LP Installed Today</td><td align="right">' + Math.round(installedToday).toLocaleString() + '</td><td></td><td></td><td></td><td></td></tr>';
@@ -17729,7 +17853,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-342', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-343', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
