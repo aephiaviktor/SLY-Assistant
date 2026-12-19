@@ -1,0 +1,85 @@
+name: Release Aephia SLYA
+
+on:
+  push:
+    branches: [aep-release]
+    paths:
+      - SLY_Assistant.user.js
+      - .github/workflows/release-slya.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-slya
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/aep-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Identify the versioned userscript commit
+        id: version
+        run: |
+          set -euo pipefail
+          script=SLY_Assistant.user.js
+          # A workflow-only push can publish the pending userscript release.
+          target=$(git log -1 --format=%H -- "$script")
+          read_version() {
+            git show "$1:$script" | awk '$2 == "@aephia-version" {print $3}'
+          }
+          version=$(read_version "$target")
+          previous=$(read_version "$target^")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          if [[ "$version" == "$previous" ]] || ! dpkg --compare-versions "$version" gt "$previous"; then
+            echo "No version increase"
+            exit 0
+          fi
+          tag="aephia-slya-v$version"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$target"
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v6
+        if: steps.version.outputs.tag
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Verify the release commit
+        if: steps.version.outputs.tag
+        env:
+          TARGET: ${{ steps.version.outputs.target }}
+        run: |
+          git checkout --detach "$TARGET"
+          cmp SLY_Assistant.user.js electron-app/app/SLY_Assistant.user.js
+          node --check SLY_Assistant.user.js
+          node --test test/*.test.js
+
+      - name: Publish GitHub release
+        if: steps.version.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.version.outputs.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json url --jq .url; then
+            echo "Release already exists"
+            exit 0
+          fi
+          gh release create "$TAG" --target "$TARGET" \
+            --title "Aephia SLYA $VERSION" \
+            --notes "$(git log -1 --format=%s "$TARGET")"
