@@ -65,7 +65,8 @@ jobs:
           git checkout --detach "$TARGET"
           cmp SLY_Assistant.user.js electron-app/app/SLY_Assistant.user.js
           node --check SLY_Assistant.user.js
-          node --test test/*.test.js
+          # LP clock fixtures use Vienna local time, including daylight saving.
+          TZ=Europe/Vienna node --test test/*.test.js
 
       - name: Publish GitHub release
         if: steps.version.outputs.tag
