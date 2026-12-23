@@ -58,13 +58,8 @@ assert.match(neutralPlan, /const phantomUpgradeEligible = !phantomInventoryBlock
 assert.doesNotMatch(neutralPlan, /phantomUpgradeEligible = inventoryPhantom > 0 && !phantomBlocked/,
   'the 0.5 Phantom buffer threshold must not block optimizer allocation');
 
-vm.runInContext(`
-  ${extractFunction('getUpgradeAutomationCappedStartAmount')}
-  this.capStartAmount = getUpgradeAutomationCappedStartAmount;
-`, context);
-assert.equal(context.capStartAmount(100, 25), 25, 'scheduler uses all available inventory when it is below the planned amount');
-assert.equal(context.capStartAmount(100, 0), 0, 'scheduler does not start with zero inventory');
-assert.equal(context.capStartAmount(100, 150), 100, 'scheduler does not exceed its planned amount');
+const prepare = extractFunction('prepareUpgradeAutomationAmountForStart');
+assert.match(prepare, /!\(availableInventory >= amount\)/, 'LP jobs require stock for the whole run');
 
 const freshInventoryReader = extractFunction('getUpgradeAutomationFreshInventoryForStart');
 assert.match(freshInventoryReader, /getStarbaseFromCoords\(/, 'JIT inventory uses the standalone starbase lookup');

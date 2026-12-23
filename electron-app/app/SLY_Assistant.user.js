@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-343
+// @aephia-version 0.7.35-344
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -3405,12 +3405,88 @@
 	// At xx:57: write captured rows to config slots using the stored schedule
 	// At xx:58: verify/retry the persisted write
 	// This function is called by the 15s interval with the captured planRows and schedule.
+	// Match getTargetRecipe: each input must come from a single cargo pod.
+	function getPhantomUpgradeCapacity(cargo, recipe) {
+		if (!recipe?.input?.length || !cargo.length) return 0;
+		return Math.min(...recipe.input.map(input => {
+			const mint = String(input.mint || '');
+			if (!mint || !(input.amount > 0)) return 0;
+			const hold = getStarbasePlayerCargoMaxItem(cargo, mint);
+			const token = hold?.cargoHoldTokens.find(item => item.mint === mint);
+			return Math.max(0, Math.floor(Number(token?.amount || 0) / input.amount));
+		}));
+	}
+
+	async function readPhantomUpgradeLimits(rows, now) {
+		if (!upgradeRecipes.length || !userProfileAcct) throw new Error('Phantom upgrade data unavailable');
+		const [x, y] = rows[0].coordinates.split(',').map(Number);
+		const base = await getStarbaseFromCoords(x, y, true);
+		const player = await getStarbasePlayer(userProfileAcct, base.publicKey);
+		if (!player?.publicKey || !base.account.upgradeFacility) throw new Error('Phantom facility unavailable');
+		const [cargo, facility] = await Promise.all([
+			getStarbasePlayerCargoHolds(player.publicKey),
+			solanaReadConnection.getAccountInfo(base.account.upgradeFacility)
+		]);
+		if (!Array.isArray(cargo) || !(facility?.data?.length >= 90)) throw new Error('Incomplete Phantom snapshot');
+		const categories = new Set();
+		for (let offset = 90; offset + 32 <= facility.data.length; offset += 32) {
+			const bytes = facility.data.subarray(offset, offset + 32);
+			categories.add(craftingProgram.coder.types.decode('WrappedRecipeCategory', bytes).id.toString());
+		}
+		const limits = {};
+		for (const row of rows) {
+			const recipe = upgradeRecipes.find(item => item.name === row.craftItem);
+			const available = !!recipe && categories.has(String(recipe.category));
+			const units = available ? getPhantomUpgradeCapacity(cargo, recipe) : 0;
+			const seconds = UPGRADE_AUTOMATION_NEUTRAL_COMPONENT_SECONDS[row.component];
+			const untilFinish = (Date.parse(row.nextXx59Utc) - now.getTime()) / 1000;
+			const runtime = Math.max(3600, Math.floor(untilFinish - UPGRADE_AUTOMATION_LANDING_BUFFER_SECONDS) || 0);
+			// Invert floor(crew * runtime / seconds) <= units, including exact boundaries.
+			const capacity = Math.ceil((units + 1) * seconds / runtime) - 1;
+			limits[row.component] = { available, units, maxCrew: capacity >= UPGRADE_AUTOMATION_MIN_JOB_CREW ? capacity : 0 };
+		}
+		return limits;
+	}
+
+	function rebalancePhantomUpgrades(rows, limits, summary, settings, now) {
+		const budget = rows.reduce((total, row) => total + row.nextCrew, 0);
+		const installed = Object.fromEntries(summary.neutralComponentPlan.map(row => [row.name, row.installedToday]));
+		const neutral = computeUpgradeAutomationNeutralPlan(budget, installed, now, summary.specialRiskControl, { limits });
+		const target = isUpgradeAutomationNextCycleTarget(settings, now);
+		const plan = target ? computeUpgradeAutomationNetAtlasPlan(neutral, summary.componentPerformanceMetrics,
+			summary.expectedTotalLpByEod, summary.optimizer2Plan?.atlasPool, now).rows : neutral;
+		for (const row of rows) {
+			const component = plan.find(item => item.name === row.component);
+			const crew = target ? component.optimizer2Crew : component.crew;
+			if (!(crew >= 0 && crew <= limits[row.component].maxCrew)) throw new Error('Invalid Phantom crew allocation');
+			row.crew = row.nextCrew = crew;
+			row.secondsPerUnit = component.secondsPerUnit;
+			row.upgradingHour = Math.floor(crew * 3600 / row.secondsPerUnit);
+			row.nextAmount = Math.floor(crew * row.nextRuntime / row.secondsPerUnit);
+		}
+	}
+
+	async function validatePhantomUpgradePlan(rows, schedule, settings, now) {
+		if (!rows.some(row => row.nextCrew > 0)) return;
+		const limits = await readPhantomUpgradeLimits(rows, now);
+		if (!rows.some(row => row.nextCrew > limits[row.component].maxCrew)) return;
+		const before = rows.map(row => row.nextCrew);
+		const summary = upgradeAutomationExecutionSummary || await fetchUpgradeAutomationExecutionSummary();
+		rebalancePhantomUpgrades(rows, limits, summary, settings, now);
+		// The recovery writer must verify the adjusted crew, including zeroed slots.
+		await persistUpgradeAutomationSchedulerPlan('phantom-preflight', rows, schedule, settings, now);
+		await logUpgradeAutomationSchedulerEvent('Reallocated Phantom upgrade crew', {
+			limits, before, after: rows.map(row => row.nextCrew)
+		});
+	}
+
 	async function applyUpgradeAutomationExecutionToCraftConfig(planRows, schedule, settings = {}, now = new Date()) {
 		const cycleStamp = getUpgradeAutomationCycleStamp(now, settings);
 		const managedCraftLabels = getUpgradeAutomationManagedCraftLabels(settings);
 		const completion = await detectUpgradeAutomationCompletionEvent(settings, now);
 		const reconciliation = await reconcileUpgradeAutomationLpProcesses(settings, 'write-' + now.getUTCMinutes());
 		const planRowsArr = Array.isArray(planRows) ? planRows : [];
+		await validatePhantomUpgradePlan(planRowsArr, schedule, settings, now);
 		const scheduledCraftLabels = new Set();
 		const targetFinishAtUtc = String(schedule?.targetFinishAtUtc || '');
 		const writeSlotState = async (craftLabel, row, existing, crew) => {
@@ -3503,29 +3579,6 @@
 		return { wrote: true, reason: 'simple_timed_write', schedule, completion, reconciliation };
 	}
 
-	function getUpgradeAutomationCappedStartAmount(plannedAmount, availableInventory) {
-		return Math.min(
-			Math.max(0, Math.floor(Number(plannedAmount || 0))),
-			Math.max(0, Math.floor(Number(availableInventory || 0)))
-		);
-	}
-
-	function getUpgradeAutomationCargoAmountByMint(cargoHolds, componentMint) {
-		const mint = String(componentMint || '');
-		if(!mint) return 0;
-		let total = 0;
-		for(const cargoHold of (cargoHolds || [])) {
-			const tokens = Array.isArray(cargoHold?.cargoHoldTokens) ? cargoHold.cargoHoldTokens : [cargoHold];
-			for(const token of tokens) {
-				const tokenMint = token?.tokenAcct?.account?.mint?.toString?.() || token?.mint?.toString?.() || '';
-				if(String(tokenMint) !== mint) continue;
-				const amount = Number(token?.tokenAcct?.account?.amount || token?.amount || 0);
-				if(Number.isFinite(amount)) total += amount;
-			}
-		}
-		return Math.max(0, total);
-	}
-
 	async function getUpgradeAutomationFreshInventoryForStart(slot) {
 		const coordinates = String(slot?.coordinates || '').trim();
 		const component = String(slot?.item || '').trim();
@@ -3539,7 +3592,7 @@
 		const recipe = upgradeRecipes.find(item => String(item?.name || '') === component);
 		const componentMint = recipe?.input?.[0]?.mint?.toString?.() || String(recipe?.input?.[0]?.mint || '');
 		if(!componentMint) throw new Error('upgrade_start_component_mint_unavailable');
-		return Math.max(0, Math.floor(getUpgradeAutomationCargoAmountByMint(cargo, componentMint)));
+		return getPhantomUpgradeCapacity(cargo, recipe);
 	}
 
 	async function prepareUpgradeAutomationAmountForStart(userCraft, now = new Date()) {
@@ -3595,18 +3648,18 @@
 				coordinates: slot.coordinates,
 				error: String(error?.message || error || 'unknown_error')
 			});
-			return slot;
+			return { ...slot, amount: 0 };
 		}
-		const amount = getUpgradeAutomationCappedStartAmount(plannedAmount, availableInventory);
-		if(amount <= 0) {
-			await logUpgradeAutomationSchedulerEvent('JIT start skipped: starbase inventory empty', {
+		const amount = plannedAmount;
+		if(amount <= 0 || !(availableInventory >= amount)) {
+			await logUpgradeAutomationSchedulerEvent('JIT start skipped: insufficient Phantom stock for full run', {
 				craftLabel,
 				item: slot.item,
 				coordinates: slot.coordinates,
 				plannedAmount,
 				availableInventory
 			});
-			return slot;
+			return { ...slot, amount: 0 };
 		}
 		const prepared = {
 			...slot,
@@ -3673,8 +3726,9 @@
 		const rows = [];
 		for (const rawName of UPGRADE_AUTOMATION_NEUTRAL_COMPONENT_ORDER) {
 			const canonicalName = rawName;
-			const inventoryPhantom = getUpgradeAutomationComponentValue(upgradeAutomationInfluxInventory, canonicalName);
-			const inventoryGlobal = getUpgradeAutomationComponentValue(upgradeAutomationInfluxInventoryGlobal, canonicalName);
+			const limit = options.limits?.[canonicalName];
+			const inventoryPhantom = limit?.units ?? getUpgradeAutomationComponentValue(upgradeAutomationInfluxInventory, canonicalName);
+			const inventoryGlobal = Math.max(inventoryPhantom, getUpgradeAutomationComponentValue(upgradeAutomationInfluxInventoryGlobal, canonicalName));
 			const craft24h = getUpgradeAutomationComponentValue(upgradeAutomationInfluxCraft24h, canonicalName);
 			const upgrade24h = getUpgradeAutomationComponentValue(upgradeAutomationInfluxUpgrade24h, canonicalName);
 			const observedDrain = getUpgradeAutomationComponentValue(upgradeAutomationInfluxInventoryGlobalWeightedDrain, canonicalName);
@@ -3701,6 +3755,7 @@
 				name: canonicalName,
 				displayName: canonicalName,
 				installedToday,
+				phantomMaxCrew: limit?.maxCrew ?? Math.max(0, Math.ceil((inventoryPhantom + 1) * secondsPerUnit / 3600) - 1),
 				inventoryPhantom,
 				inventoryGlobal,
 				craft24h,
@@ -3748,6 +3803,7 @@
 		};
 		const isProjectedNeutralCrewAllowed = (row, crew) => {
 			if (!row || !row.phantomUpgradeEligible || Number(row.inventoryPhantom || 0) <= 0 || Number(row.inventoryGlobal || 0) <= 0) return false;
+			if (crew > row.phantomMaxCrew) return false;
 			if (Number.isFinite(Number(row.specialRiskMaxCrew)) && Math.max(0, Math.floor(Number(crew || 0))) > Number(row.specialRiskMaxCrew)) return false;
 			if (row.specialRiskControlled && Number.isFinite(Number(row.specialRiskMaxCrew))) {
 				const projectedSpecialCrew = rows.reduce((sum, candidate) => {
@@ -3944,7 +4000,8 @@
 			const normalizedCrew = Math.max(0, Math.floor(Number(crew || 0)));
 			if (normalizedCrew > 0 && normalizedCrew < UPGRADE_AUTOMATION_MIN_JOB_CREW) return { legal: false };
 			const projected = projectUpgradeAutomationFinalRow(row, normalizedCrew, remainingHours);
-			const inventoryFeasible = Number(projected.finalUpgradingHour || 0) <= Number(row.inventoryGlobal || 0);
+			const inventoryFeasible = normalizedCrew <= (row.phantomMaxCrew ?? Infinity)
+				&& projected.finalUpgradingHour <= row.inventoryPhantom;
 			return { ...projected, legal: inventoryFeasible };
 		};
 		const targetReentry = targetMultiplier > 0
@@ -4174,7 +4231,7 @@
 			const projected = projectUpgradeAutomationFinalRow(row, projectedCrew, remainingHours);
 			const projectedHourly = Number(projected.finalUpgradingHour || 0);
 			const availableInventory = Number(row.inventoryGlobal || 0);
-			const inventoryFeasible = !Number.isFinite(projectedHourly) || projectedHourly <= availableInventory;
+			const inventoryFeasible = normalizedProjectedCrew <= row.phantomMaxCrew && projectedHourly <= availableInventory;
 			return {
 				legal: inventoryFeasible,
 				projectedCrew: Math.max(0, Math.floor(Number(projectedCrew || 0))),
@@ -17853,7 +17910,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-343', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-344', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
@@ -21298,6 +21355,8 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
         console.log('DEBUG limitingIngredient: ', limitingIngredient);
         console.log('DEBUG targetAmount: ', targetAmount);
         if (limitingIngredient.amountCraftable < targetAmount) {
+            // A late withdrawal must never turn an LP upgrade into ingredient crafting.
+            if (userCraft.lpAutomationManaged) return null;
             for (let ingredient of starbasePlayerIngredientCargoHolds) {
                 console.log('DEBUG ingredient: ', ingredient);
                 if (ingredient.craftAmount > 0) {
