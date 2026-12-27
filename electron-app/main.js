@@ -973,16 +973,33 @@ function leveldbTimestamp()
 	return new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-')
 }
 
+const upgradeLogPath = path.join(APP_ROOT, 'data', 'upgrade-automation.log')
+
+function appendBoundedUpgradeLog(file, line, limit = 10 * 1024 * 1024)
+{
+	const stamped = Buffer.from(`[${new Date().toISOString()}] ${String(line || '')}\n`, 'utf8')
+	const record = stamped.length <= limit ? stamped : Buffer.from(`[${new Date().toISOString()}] Oversized log entry omitted (${stamped.length} bytes)\n`)
+	const size = fs.statSync(file, { throwIfNoEntry: false })?.size || 0
+	if (size > limit) {
+		// Move legacy files on the same volume without reading gigabytes at startup.
+		fs.renameSync(file, file + '.legacy-' + Date.now())
+	} else if (size + record.length > limit) {
+		for (let index = 4; index >= 1; index--) {
+			const source = index === 1 ? file : file + '.' + (index - 1)
+			if (fs.existsSync(source)) fs.renameSync(source, file + '.' + index)
+		}
+	}
+	fs.appendFileSync(file, record)
+	return record.length
+}
+
 function logToUpgradeLog(line)
 {
 	const diagnosticStarted = mainProcessDiagnostics.begin()
 	let diagnosticSuccess = false
 	let diagnosticBytes = 0
 	try {
-		const logPath = path.join(APP_ROOT, 'data', 'upgrade-automation.log')
-		const stamped = `[${new Date().toISOString()}] ${String(line || '')}\n`
-		diagnosticBytes = Buffer.byteLength(stamped, 'utf8')
-		fs.appendFileSync(logPath, stamped, 'utf8')
+		diagnosticBytes = appendBoundedUpgradeLog(upgradeLogPath, line)
 		diagnosticSuccess = true
 	} catch (e) {
 	} finally {
@@ -1417,10 +1434,7 @@ try {
 } catch (e) {
   logToUpgradeLog(`[ELECTRON][LEVELDB-AUDIT] error=${String(e?.message || e)}`);
 }
-try {
-  const startupLogPath = path.join(APP_ROOT, 'data', 'upgrade-automation.log');
-  fs.appendFileSync(startupLogPath, `[${new Date().toISOString()}] [ELECTRON] main startup\n`, 'utf8');
-} catch (e) {}
+logToUpgradeLog('[ELECTRON] main startup')
 const filter = {
   urls: ['https://rpc.ironforge.network/*', 'https://mainnet-rpc.staratlas.com/*']
 }
@@ -1510,12 +1524,9 @@ scheduleDailyAepUpdateCheck(win, aephiaVersion !== 'unknown' ? aephiaVersion : v
 	const diagnosticStarted = mainProcessDiagnostics.begin()
 	let diagnosticBytes = 0
 	try {
-		const logPath = path.join(APP_ROOT, 'data', 'upgrade-automation.log');
-		const stamped = `[${new Date().toISOString()}] ${String(line || '')}\n`;
-		diagnosticBytes = Buffer.byteLength(stamped, 'utf8');
-		fs.appendFileSync(logPath, stamped, 'utf8');
+		diagnosticBytes = appendBoundedUpgradeLog(upgradeLogPath, line)
 		mainProcessDiagnostics.finish('appendUpgradeLogIpc', diagnosticStarted, true, { bytes: diagnosticBytes });
-		return { ok: true, path: logPath };
+		return { ok: true, path: upgradeLogPath };
 	} catch (error) {
 		mainProcessDiagnostics.finish('appendUpgradeLogIpc', diagnosticStarted, false, { bytes: diagnosticBytes });
 		return { ok: false, error: String(error?.message || error) };

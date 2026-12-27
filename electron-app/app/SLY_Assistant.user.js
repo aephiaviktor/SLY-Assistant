@@ -2,7 +2,7 @@
 // @name         SLY Assistant
 // @namespace    http://tampermonkey.net/
 // @version      0.7.35
-// @aephia-version 0.7.35-344
+// @aephia-version 0.7.35-345
 // @description  try to take over the world!
 // @author       SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42
 // @match        https://*.based.staratlas.com/
@@ -391,6 +391,8 @@
 
 	function emitSlyaTiming(line) {
 		try { console.log(line); } catch (e) {}
+		// Keep routine poll timings in the console. Preserve failed backups.
+		if (/reason=(?:craft-)?craft-update-state /.test(line) && !line.includes('ok=false')) return;
 		setTimeout(() => {
 			appendUpgradeAutomationLog(line).catch(() => {});
 		}, 0);
@@ -2659,25 +2661,16 @@
 	const UPGRADE_AUTOMATION_STARBASE_PLAYER_STARBASE_OFFSET = 73;
 
 	function getUpgradeAutomationLpPerProfileFactions() {
-		const out = [];
-		try {
-			const currentInstance = String((typeof globalSettings !== 'undefined' && globalSettings && (globalSettings.slyInstanceName || globalSettings.fleetFaction)) || '').toUpperCase();
-			const instanceToLp = currentInstance.startsWith('MUD') ? 1
-				: currentInstance.startsWith('ONI') ? 2
-				: currentInstance.startsWith('UST') ? 3
-				: 0;
-			for (const [faction, cfg] of Object.entries(UPGRADE_AUTOMATION_FACTION_CONFIG || {})) {
-				if (!cfg || !Array.isArray(cfg.upgradeStarbaseCoords) || !cfg.upgradeStarbaseCoords.length) continue;
-				const lpInstance = Number(cfg.lpInstance || 0);
-				if (instanceToLp ? lpInstance !== instanceToLp : (!currentInstance || !currentInstance.includes(String(faction).toUpperCase()))) continue;
-				out.push({
-					faction: String(faction),
-					lpInstance,
-					starbaseCoords: cfg.upgradeStarbaseCoords.map(c => String(c))
-				});
-			}
-		} catch (e) { /* caller logs empty configuration */ }
-		return out;
+		const settings = typeof globalSettings !== 'undefined' && globalSettings || {};
+		// Prefer a faction in the instance name. Generic names (e.g. SLYA)
+		// must collect the same faction the LP panel queries from Influx.
+		const name = String(settings.slyInstanceName || '').trim().toUpperCase();
+		const match = name.match(/(?:^|[^A-Z])(MUD|ONI|UST(?:UR)?)(?=[^A-Z]|$)/);
+		const selected = String(match?.[1] || settings.upgradeAutomationLpInstance || settings.fleetFaction || '').trim().toUpperCase();
+		const faction = selected === 'USTUR' ? 'UST' : selected;
+		const cfg = UPGRADE_AUTOMATION_FACTION_CONFIG[faction];
+		if (!cfg?.upgradeStarbaseCoords?.length) return [];
+		return [{ faction, lpInstance: Number(cfg.lpInstance), starbaseCoords: cfg.upgradeStarbaseCoords.map(String) }];
 	}
 
 	function getUpgradeAutomationLpProcessQuantity(craftingProcess) {
@@ -7094,7 +7087,7 @@
 			const logLine = '[CRAFT][SAVE] slot=' + slotLabel + ' reason=' + String(reason || 'unknown') + ' dataLen=' + dataLen;
 			try { cLog(2, logLine); } catch (e) {}
 			const logStart = slyaPerfNowMs();
-			try { await appendUpgradeAutomationLog(logLine); } catch (e) {}
+			if (reason !== 'craft-update-state') await appendUpgradeAutomationLog(logLine);
 			timingMarks.push('append-log=' + Math.round((slyaPerfNowMs() - logStart) * 10) / 10 + 'ms');
 		} catch (e) {
 			try { await appendUpgradeAutomationLog('[CRAFT][SAVE-LOG-ERROR] slot=' + slotLabel + ' reason=' + String(reason || 'unknown') + ' err=' + String(e?.message || e)); } catch (e2) {}
@@ -17910,7 +17903,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
 		const fleet = userFleets[i];
 		const beforeScanEnd = Number(fleet.scanEnd || 0);
 		const diagnostic = {
-			schema: 'slya.movement-decision.v1', version: '0.7.35-344', timestampUtc: new Date().toISOString(),
+			schema: 'slya.movement-decision.v1', version: '0.7.35-345', timestampUtc: new Date().toISOString(),
 			attemptId: `${Date.now().toString(36)}-${String(fleet.publicKey).slice(0, 8)}-${Number(fleet.iterCnt || 0)}`,
 			instance: getSlyaInfluxInstanceTag(), faction: getUpgradeAutomationInfluxFactionTag(),
 			profile: String(userProfileAcct || ''), fleetName: String(fleet.label || ''), fleetAccount: String(fleet.publicKey || ''),
